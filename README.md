@@ -24,8 +24,9 @@ running inside the Cloudflare free tier (Workers + D1 + Durable Objects + R2).
 - **Svelte 5 + uPlot** dashboard served from the same Worker as static assets — Dashboard view
   with latest cards, History view with selectable metric / date range / intraday day.
 - **R2 long-term archive** for intraday data beyond the 7-day retention window (zero egress cost).
-- **135 tests**: 131 Node unit tests on an in-memory fake D1/R2, plus 4
-  `@cloudflare/vitest-plugin` smoke tests running in a real miniflare runtime.
+- **139 tests**: 131 Worker unit tests on an in-memory fake D1/R2, 4
+  `@cloudflare/vitest-plugin` smoke tests running in a real miniflare runtime, and 4
+  backfill CLI regression tests using synthetic subprocess responses.
 - **GitHub Actions CI/CD** that lints, type-checks, tests, builds, applies D1 migrations and
   deploys on every push to `main`.
 
@@ -165,7 +166,9 @@ pull frequency are independent.
 If you deployed a pre-webhook version of this Worker, migrate without downtime. D1 / R2 /
 `auth_tokens` are untouched. The order matters: the Worker must be live with `/webhook/fitbit`
 *before* you register the endpoint URL on Fitbit's side, otherwise Fitbit's verification GET
-will hit the old worker (no such route → 404 → endpoint marked unverified).
+will hit the old worker (no such route → 404 → endpoint marked unverified). Set
+`CLOUDFLARE_ACCOUNT_ID` for all remote cf resource commands below; replace the explicit
+D1 ID if you use a different database.
 
 **1. Create a Subscriber on the Fitbit side — without an endpoint URL**
 
@@ -179,7 +182,7 @@ trigger Fitbit's verification immediately against your still-old Worker, which w
 ```sh
 git pull
 cd apps/worker
-echo "<verification code>" | pnpm exec wrangler secret put FITBIT_SUBSCRIBER_VERIFY
+pnpm exec cf workers secrets update FITBIT_SUBSCRIBER_VERIFY --worker fitbit-vital-monitor --type secret_text < /secure/subscriber-verify
 cd ../..
 pnpm deploy:worker
 ```
@@ -194,16 +197,17 @@ needed.
 Back in the Fitbit Developer portal, edit the Subscriber from step 1 and set the endpoint URL
 to `https://<your-worker>.workers.dev/webhook/fitbit`. Fitbit sends a verification GET against
 the now-live Worker — the endpoint should turn green / **Verified**. If it stays red, the
-secret value doesn't match the portal's Verification Code; re-set it with `pnpm exec wrangler
-secret put FITBIT_SUBSCRIBER_VERIFY` and re-trigger verification from the portal.
+secret value doesn't match the portal's Verification Code; re-set it with
+`pnpm --filter @fitbit-vital-monitor/worker secret:put FITBIT_SUBSCRIBER_VERIFY < /secure/subscriber-verify`
+and re-trigger verification from the portal.
 
 Then fetch the current access token from D1 and register the per-collection subscriptions
 (idempotent):
 
 ```sh
-ACCESS_TOKEN=$(pnpm exec wrangler d1 execute fitbit_vital_monitor --remote \
-  --json --command="SELECT access_token FROM auth_tokens WHERE id=1" \
-  | jq -r '.[0].results[0].access_token')
+ACCESS_TOKEN=$(pnpm --filter @fitbit-vital-monitor/worker exec cf d1 query \
+  da06585e-d2c6-42ee-b2cc-4e2f125be900 --sql "SELECT access_token FROM auth_tokens WHERE id=1" \
+  | jq -er '.[0].results[0].access_token')
 
 FITBIT_ACCESS_TOKEN="$ACCESS_TOKEN" \
 FITBIT_SUBSCRIBER_ID=<subscriber id from Fitbit portal> \
@@ -212,7 +216,7 @@ pnpm subscribe
 unset ACCESS_TOKEN
 ```
 
-Tail the Worker (`pnpm --filter @fitbit-vital-monitor/worker exec wrangler tail`) and sync your
+Tail the Worker (`pnpm --filter @fitbit-vital-monitor/worker exec cf observability tail --worker fitbit-vital-monitor`) and sync your
 watch — you should see `POST /webhook/fitbit 204` lines as `activities`/`sleep`/`body`
 notifications arrive.
 
@@ -228,7 +232,10 @@ failure) and the gap is still inside Fitbit's 7-day intraday retention, replay i
 through `INSERT OR IGNORE`:
 
 ```sh
-# Dry-run: prints SQL to stdout, applies nothing.
+# Required for remote D1 access, including the token read in dry-run mode.
+export CLOUDFLARE_ACCOUNT_ID=<your-cloudflare-account-id>
+
+# Dry-run: reads the token and fetches Fitbit samples, prints SQL, writes nothing.
 pnpm backfill:intraday -- --date 2026-04-19 --from 20:00
 
 # Apply for real:
@@ -237,8 +244,12 @@ pnpm backfill:intraday -- --date 2026-04-19 --from 20:00 --apply
 
 The script reads the current `access_token` from D1, calls Fitbit's 1-minute
 intraday endpoint, filters to `[--from, --to]` (local time in `--tz`, default
-`Asia/Tokyo` / full day) and writes via `wrangler d1 execute --remote`. Existing
-rows are no-ops thanks to the `UNIQUE(metric_type, timestamp)` constraint.
+`Asia/Tokyo` / full day) and writes via `cf d1 raw <database-id> --batch @<file.json>`.
+The script uses the explicit D1 ID `da06585e-d2c6-42ee-b2cc-4e2f125be900`; update it when
+using a different database. The JSON batch is stored in a temporary mode-0600 file and
+removed afterward. Existing rows are no-ops thanks to the
+`UNIQUE(metric_type, timestamp)` constraint. cf D1 commands are remote by default; the
+backfill script's dry run skips the write but still reads the current remote OAuth token.
 
 ### Re-bootstrapping
 
@@ -248,7 +259,8 @@ then delete the `auth_tokens` row so the Worker falls back to the new seed on th
 tick.
 
 ```sh
-pnpm exec wrangler d1 execute fitbit_vital_monitor --remote --command="DELETE FROM auth_tokens"
+pnpm --filter @fitbit-vital-monitor/worker exec cf d1 query \
+  da06585e-d2c6-42ee-b2cc-4e2f125be900 --sql "DELETE FROM auth_tokens"
 ```
 
 If consent was revoked, the Subscription registrations on Fitbit's side are dropped too — re-run
@@ -287,7 +299,7 @@ Two options for testing:
 ```sh
 pnpm lint        # biome
 pnpm typecheck   # tsc on worker + scripts + svelte-check on gui
-pnpm test        # Node unit tests + 4 Workers-runtime smoke tests
+pnpm test        # Worker unit/runtime tests + synthetic backfill CLI regression tests
 ```
 
 The worker package has two test suites:
@@ -295,6 +307,10 @@ The worker package has two test suites:
 - `test:unit` — Node tests backed by an in-memory fake D1 (better-sqlite3) and fake R2.
 - `test:workers` — real Workers runtime via `@cloudflare/vitest-plugin` (miniflare), loading
   `cloudflare.config.ts` with explicit synthetic secrets and local D1 migrations.
+
+The scripts package also tests the backfill CLI's dry-run/apply command construction, cf raw
+response parsing, protected batch file cleanup, and failure cases without contacting remote
+services. Its `--apply` test mocks the subprocess boundary; it never writes production data.
 
 ### CI/CD
 
