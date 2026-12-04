@@ -98,15 +98,26 @@ describe("Google TokenStore", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it("missing secrets become auth_required with no network call", async () => {
-    const fetch = stubFetch(response());
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const env = createFakeEnv({ GOOGLE_HEALTH_REFRESH_TOKEN: "" });
-    const store = new TokenStore(createFakeCtx() as DurableObjectState, env);
-    await expect(store.getValidToken()).rejects.toMatchObject({ reason: "MISSING_CREDENTIALS" });
-    expect(fetch).not.toHaveBeenCalled();
-    expect((await getCollectorStatus(env.DB, "oauth"))?.state).toBe("auth_required");
-  });
+  it.each([
+    ["GOOGLE_HEALTH_CLIENT_ID"],
+    ["GOOGLE_HEALTH_CLIENT_SECRET"],
+    ["GOOGLE_HEALTH_REFRESH_TOKEN"],
+    ["GOOGLE_HEALTH_CLIENT_ID", "GOOGLE_HEALTH_CLIENT_SECRET", "GOOGLE_HEALTH_REFRESH_TOKEN"],
+  ] as const)(
+    "missing secrets %j become auth_required with no network call",
+    async (...missing) => {
+      const fetch = stubFetch(response());
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const configured = createFakeEnv();
+      const env = { ...configured };
+      for (const name of missing) delete env[name];
+      const store = new TokenStore(createFakeCtx() as DurableObjectState, env);
+      await expect(store.getValidToken()).rejects.toMatchObject({ reason: "MISSING_CREDENTIALS" });
+      await expect(store.getValidToken()).rejects.toMatchObject({ kind: "auth" });
+      expect(fetch).not.toHaveBeenCalled();
+      expect((await getCollectorStatus(env.DB, "oauth"))?.state).toBe("auth_required");
+    },
+  );
 
   it("keeps a rotated token in DO even when D1 metadata write fails", async () => {
     const env = createFakeEnv();

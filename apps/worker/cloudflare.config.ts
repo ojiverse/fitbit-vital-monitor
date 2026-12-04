@@ -26,9 +26,8 @@ export default defineConfig({
     env: {
       USER_TIMEZONE: bindings.text("Asia/Tokyo"),
       WORKER_VERSION: bindings.versionMetadata(),
-      GOOGLE_HEALTH_CLIENT_ID: bindings.secret(),
-      GOOGLE_HEALTH_CLIENT_SECRET: bindings.secret(),
-      GOOGLE_HEALTH_REFRESH_TOKEN: bindings.secret(),
+      // OAuth secrets are optional at deploy time, so do not declare required secret bindings.
+      // Env types them separately; TokenStore reports auth_required until they are configured.
       DB: bindings.d1({
         name: "fitbit_vital_monitor",
         id: "da06585e-d2c6-42ee-b2cc-4e2f125be900",
