@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runHighFrequency } from "../src/cron/high-frequency";
-import { selectRateLimit } from "../src/db/rate-limit";
 import { selectAllLatest } from "../src/db/vitals";
 import { createFakeEnv } from "./helpers/fake-env";
 import { stubFetchByUrl } from "./helpers/fetch-mock";
@@ -47,8 +46,10 @@ describe("runHighFrequency", () => {
     ).first<{ value: number }>();
     expect(restingRow?.value).toBe(58);
 
-    const rl = await selectRateLimit(env.DB);
-    expect(rl?.limitTotal).toBe(150);
+    const rl = await env.DB.prepare(
+      "SELECT limit_total, remaining FROM rate_limit_state WHERE id = 1",
+    ).first<{ limit_total: number; remaining: number }>();
+    expect(rl?.limit_total).toBe(150);
     expect(rl?.remaining).toBe(140);
   });
 

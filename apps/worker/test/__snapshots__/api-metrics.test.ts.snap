@@ -1,0 +1,33 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`GET /metrics > keeps the complete legacy metric family set except rate-limit gauges 1`] = `
+[
+  "fitbit_active_zone_minutes_today",
+  "fitbit_bmi",
+  "fitbit_body_fat_percent",
+  "fitbit_breathing_rate_per_minute",
+  "fitbit_calories_today",
+  "fitbit_cardio_score",
+  "fitbit_collector_last_success_timestamp_seconds",
+  "fitbit_collector_up",
+  "fitbit_data_freshness_seconds",
+  "fitbit_device_battery_percent",
+  "fitbit_device_last_sync_timestamp_seconds",
+  "fitbit_distance_today_meters",
+  "fitbit_floors_today",
+  "fitbit_heart_rate_bpm",
+  "fitbit_heart_rate_resting_bpm",
+  "fitbit_hrv_deep_rmssd_milliseconds",
+  "fitbit_hrv_rmssd_milliseconds",
+  "fitbit_skin_temperature_relative_celsius",
+  "fitbit_sleep_duration_seconds",
+  "fitbit_sleep_efficiency_percent",
+  "fitbit_sleep_end_timestamp_seconds",
+  "fitbit_sleep_stage_seconds",
+  "fitbit_sleep_start_timestamp_seconds",
+  "fitbit_spo2_percent",
+  "fitbit_steps_today",
+  "fitbit_token_expires_at_timestamp_seconds",
+  "fitbit_weight_kilograms",
+]
+`;
