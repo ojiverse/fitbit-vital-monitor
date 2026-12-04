@@ -1,138 +1,114 @@
-import { recordRateLimit } from "../cron/common";
-import { upsertDevice } from "../db/devices";
+import { replaceDevices } from "../db/devices";
 import { insertIntradaySamples, upsertDaily } from "../db/vitals";
-import {
-  getActivitySummary,
-  getAzmSummary,
-  getBreathingRate,
-  getCardioScore,
-  getDevices,
-  getHeartRateIntraday,
-  getHrv,
-  getSkinTemp,
-  getSleep,
-  getSpo2Daily,
-  getWeightLog,
-} from "../fitbit/endpoints";
-import type { Env } from "../types";
-import { localToUtcIso } from "../util/time";
+import * as gh from "../google-health/endpoints";
+import type { Env, MetricType } from "../types";
+
+async function daily(env: Env, date: string, metric: MetricType, value: number | null) {
+  if (value !== null) await upsertDaily(env.DB, date, metric, value);
+}
 
 export async function fetchSleep(env: Env, token: string, date: string): Promise<void> {
-  const sleep = await recordRateLimit(env, await getSleep(token, date));
-  if (!sleep.data) return;
-  const meta = {
-    startIso: sleep.data.startIso,
-    endIso: sleep.data.endIso,
-    stages: sleep.data.stages,
-    segments: sleep.data.segments,
-  };
-  await upsertDaily(env.DB, date, "sleep_duration", sleep.data.durationSeconds, meta);
-  await upsertDaily(env.DB, date, "sleep_efficiency", sleep.data.efficiency);
-  await upsertDaily(
-    env.DB,
-    date,
-    "sleep_start",
-    Math.round(Date.parse(sleep.data.startIso) / 1000),
-  );
-  await upsertDaily(env.DB, date, "sleep_end", Math.round(Date.parse(sleep.data.endIso) / 1000));
+  const sleep = await gh.getSleep(token, date);
+  if (!sleep) return;
+  // The endpoint selects processed main sleep by civil wake-up date, not start date.
+  await upsertDaily(env.DB, sleep.date, "sleep_duration", sleep.durationSeconds, {
+    startIso: sleep.startIso,
+    endIso: sleep.endIso,
+    stages: sleep.stages,
+    segments: sleep.segments,
+  });
+  await daily(env, sleep.date, "sleep_efficiency", sleep.efficiency);
+  await daily(env, sleep.date, "sleep_start", Math.round(Date.parse(sleep.startIso) / 1000));
+  await daily(env, sleep.date, "sleep_end", Math.round(Date.parse(sleep.endIso) / 1000));
 }
-
 export async function fetchHrv(env: Env, token: string, date: string): Promise<void> {
-  const hrv = await recordRateLimit(env, await getHrv(token, date));
-  if (!hrv.data) return;
-  await upsertDaily(env.DB, date, "hrv_rmssd", hrv.data.dailyRmssd);
-  if (hrv.data.deepRmssd !== null) {
-    await upsertDaily(env.DB, date, "hrv_deep_rmssd", hrv.data.deepRmssd);
-  }
+  const hrv = await gh.getHrv(token, date);
+  if (!hrv) return;
+  await daily(env, date, "hrv_rmssd", hrv.dailyRmssd);
+  await daily(env, date, "hrv_deep_rmssd", hrv.deepRmssd);
 }
-
 export async function fetchSkinTemp(env: Env, token: string, date: string): Promise<void> {
-  const skin = await recordRateLimit(env, await getSkinTemp(token, date));
-  if (skin.data !== null) {
-    await upsertDaily(env.DB, date, "skin_temperature_relative", skin.data);
-  }
+  await daily(env, date, "skin_temperature_relative", await gh.getSkinTemp(token, date));
 }
-
 export async function fetchCardioScore(env: Env, token: string, date: string): Promise<void> {
-  const cardio = await recordRateLimit(env, await getCardioScore(token, date));
-  if (cardio.data !== null) {
-    await upsertDaily(env.DB, date, "cardio_score", cardio.data);
-  }
+  await daily(env, date, "cardio_score", await gh.getCardioScore(token, date));
 }
-
 export async function fetchBreathingRate(env: Env, token: string, date: string): Promise<void> {
-  const br = await recordRateLimit(env, await getBreathingRate(token, date));
-  if (br.data !== null) {
-    await upsertDaily(env.DB, date, "breathing_rate", br.data);
-  }
+  await daily(env, date, "breathing_rate", await gh.getBreathingRate(token, date));
 }
-
+export async function fetchRestingHeartRate(env: Env, token: string, date: string): Promise<void> {
+  await daily(env, date, "heart_rate_resting", await gh.getRestingHeartRate(token, date));
+}
 export async function fetchSpo2(env: Env, token: string, date: string): Promise<void> {
-  const spo2 = await recordRateLimit(env, await getSpo2Daily(token, date));
-  if (spo2.data !== null) {
-    await upsertDaily(env.DB, date, "spo2", spo2.data.avg, {
-      min: spo2.data.min,
-      max: spo2.data.max,
+  const spo2 = await gh.getSpo2Daily(token, date);
+  if (spo2)
+    await upsertDaily(env.DB, date, "spo2", spo2.avg, {
+      lowerBound: spo2.lowerBound,
+      upperBound: spo2.upperBound,
     });
+}
+export async function fetchActivity(
+  env: Env,
+  token: string,
+  date: string,
+  source: "steps" | "distance" | "floors" | "total-calories" | "active-zone-minutes",
+): Promise<void> {
+  const value = await gh.getActivityRollup(token, source, date);
+  switch (source) {
+    case "steps":
+      await daily(env, date, "steps", value.steps);
+      break;
+    case "distance":
+      await daily(env, date, "distance", value.distanceMeters);
+      break;
+    case "floors":
+      await daily(env, date, "floors", value.floors);
+      break;
+    case "total-calories":
+      await daily(env, date, "calories", value.calories);
+      break;
+    case "active-zone-minutes":
+      if (value.azm) {
+        await daily(env, date, "azm_fat_burn", value.azm.fatBurn);
+        await daily(env, date, "azm_cardio", value.azm.cardio);
+        await daily(env, date, "azm_peak", value.azm.peak);
+        await daily(env, date, "azm_total", value.azm.total);
+      }
   }
 }
-
-export async function fetchActivity(env: Env, token: string, date: string): Promise<void> {
-  const activity = await recordRateLimit(env, await getActivitySummary(token, date));
-  await Promise.all([
-    upsertDaily(env.DB, date, "steps", activity.data.steps),
-    upsertDaily(env.DB, date, "calories", activity.data.calories),
-    upsertDaily(env.DB, date, "floors", activity.data.floors),
-    upsertDaily(env.DB, date, "distance", activity.data.distanceMeters),
-  ]);
-}
-
-export async function fetchAzm(env: Env, token: string, date: string): Promise<void> {
-  const azm = await recordRateLimit(env, await getAzmSummary(token, date));
-  await Promise.all([
-    upsertDaily(env.DB, date, "azm_fat_burn", azm.data.fatBurn),
-    upsertDaily(env.DB, date, "azm_cardio", azm.data.cardio),
-    upsertDaily(env.DB, date, "azm_peak", azm.data.peak),
-    upsertDaily(env.DB, date, "azm_total", azm.data.total),
-  ]);
-}
-
 export async function fetchWeight(env: Env, token: string, date: string): Promise<void> {
-  const weight = await recordRateLimit(env, await getWeightLog(token, date));
-  if (weight.data) {
-    await upsertDaily(env.DB, date, "weight", weight.data.weight);
-    if (weight.data.fat !== null) {
-      await upsertDaily(env.DB, date, "body_fat", weight.data.fat);
-    }
-    if (weight.data.bmi !== null) {
-      await upsertDaily(env.DB, date, "bmi", weight.data.bmi);
-    }
-  }
+  const weight = await gh.getWeight(token, date);
+  await daily(env, date, "weight", weight?.weight ?? null);
 }
-
+export async function fetchBodyFat(env: Env, token: string, date: string): Promise<void> {
+  await daily(env, date, "body_fat", await gh.getBodyFat(token, date));
+}
+export async function fetchHeight(env: Env, token: string, date: string): Promise<void> {
+  const height = await gh.getHeight(token, date);
+  // BMI uses the already collected weight; each source step makes only one upstream call.
+  const weight = await env.DB.prepare(
+    "SELECT value FROM vitals_daily WHERE date = ? AND metric_type = 'weight'",
+  )
+    .bind(date)
+    .first<{ value: number }>();
+  if (weight) await daily(env, date, "bmi", gh.computeBmi(weight.value, height));
+}
 export async function fetchHeartIntraday(env: Env, token: string, date: string): Promise<void> {
-  const heart = await recordRateLimit(env, await getHeartRateIntraday(token, date));
+  const heart = await gh.getHeartRateIntraday(token, date, env.USER_TIMEZONE);
   await insertIntradaySamples(
     env.DB,
-    heart.data.intraday.map((p) => ({
-      timestamp: localToUtcIso(date, p.time, env.USER_TIMEZONE),
-      metricType: "heart_rate",
-      value: p.value,
-    })),
+    heart.map((p) => ({ ...p, metricType: "heart_rate" })),
   );
-  if (heart.data.restingHeartRate !== null) {
-    await upsertDaily(env.DB, date, "heart_rate_resting", heart.data.restingHeartRate);
-  }
 }
-
 export async function fetchDevices(env: Env, token: string): Promise<void> {
-  const devices = await recordRateLimit(env, await getDevices(token));
-  for (const d of devices.data) {
-    await upsertDevice(env.DB, {
+  const devices = await gh.getDevices(token);
+  await replaceDevices(
+    env.DB,
+    devices.map((d) => ({
       id: d.id,
       type: d.type,
       batteryLevel: d.batteryLevel,
       lastSyncAt: d.lastSyncTime,
-    });
-  }
+    })),
+  );
 }

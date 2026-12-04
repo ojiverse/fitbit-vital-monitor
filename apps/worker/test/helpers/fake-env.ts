@@ -19,10 +19,6 @@ export function createFakeEnv(overrides: Partial<Env> = {}): FakeEnv {
     GOOGLE_HEALTH_CLIENT_ID: "google-client-id",
     GOOGLE_HEALTH_CLIENT_SECRET: "google-client-secret",
     GOOGLE_HEALTH_REFRESH_TOKEN: "google-refresh-token",
-    FITBIT_CLIENT_ID: "test-client-id",
-    FITBIT_CLIENT_SECRET: "test-client-secret",
-    FITBIT_REFRESH_TOKEN_SEED: "seed-refresh-token",
-    FITBIT_SUBSCRIBER_VERIFY: "test-verify-token",
   };
   return { ...base, ...overrides } as FakeEnv;
 }
@@ -31,6 +27,7 @@ export function createFakeTokenStoreNamespace(
   accessToken: string,
 ): DurableObjectNamespace<TokenStore> {
   const stub = {
+    async invalidateAccessToken(): Promise<void> {},
     async getValidToken(): Promise<string> {
       return accessToken;
     },

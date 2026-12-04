@@ -9,8 +9,7 @@ export type StepResult = {
   readonly error?: string;
 };
 
-// Execute each step sequentially, isolating failures so one broken Fitbit
-// endpoint (e.g. AZM 403) can't take the whole cron tick with it. Re-throws
+// Execute each maintenance step sequentially, isolating failures. Re-throws
 // only when every step failed, so the scheduled handler still surfaces total
 // outages.
 export async function runSteps(

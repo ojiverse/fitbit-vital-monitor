@@ -20,18 +20,15 @@ export default defineConfig({
         schedule: "0 * * * *",
       }),
       triggers.scheduled({
-        schedule: "0 23 * * *",
-      }),
-      triggers.scheduled({
         schedule: "0 */4 * * *",
       }),
     ],
     env: {
       USER_TIMEZONE: bindings.text("Asia/Tokyo"),
-      FITBIT_CLIENT_ID: bindings.secret(),
-      FITBIT_CLIENT_SECRET: bindings.secret(),
-      FITBIT_REFRESH_TOKEN_SEED: bindings.secret(),
-      FITBIT_SUBSCRIBER_VERIFY: bindings.secret(),
+      WORKER_VERSION: bindings.versionMetadata(),
+      GOOGLE_HEALTH_CLIENT_ID: bindings.secret(),
+      GOOGLE_HEALTH_CLIENT_SECRET: bindings.secret(),
+      GOOGLE_HEALTH_REFRESH_TOKEN: bindings.secret(),
       DB: bindings.d1({
         name: "fitbit_vital_monitor",
         id: "da06585e-d2c6-42ee-b2cc-4e2f125be900",

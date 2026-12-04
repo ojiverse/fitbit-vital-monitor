@@ -30,6 +30,24 @@ export async function upsertDevice(
     .run();
 }
 
+// D1 batch is transactional: a failed insert must not erase the last known set.
+export async function replaceDevices(
+  db: D1Database,
+  devices: ReadonlyArray<Omit<DeviceRow, "updatedAt">>,
+): Promise<void> {
+  const now = new Date().toISOString();
+  await db.batch([
+    db.prepare("DELETE FROM devices"),
+    ...devices.map((device) =>
+      db
+        .prepare(
+          "INSERT INTO devices (id, type, battery_level, last_sync_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(device.id, device.type, device.batteryLevel, device.lastSyncAt, now),
+    ),
+  ]);
+}
+
 export async function selectDevices(db: D1Database): Promise<ReadonlyArray<DeviceRow>> {
   const rows = await db
     .prepare("SELECT id, type, battery_level, last_sync_at, updated_at FROM devices")

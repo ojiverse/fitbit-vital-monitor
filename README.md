@@ -1,381 +1,144 @@
 # fitbit-vital-monitor
 
-[![CI/CD](https://github.com/ojiverse/fitbit-vital-monitor/actions/workflows/ci-cd.yml/badge.svg)](https://github.com/ojiverse/fitbit-vital-monitor/actions/workflows/ci-cd.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-[![Runs on Cloudflare](https://img.shields.io/badge/runs%20on-Cloudflare%20Workers-f38020.svg)](https://workers.cloudflare.com/)
-
-A **single-tenant, self-hosted** Fitbit vitals wrapper, Prometheus exporter and dashboard. One
-`cf deploy` gives you a dashboard, a `/metrics` scrape endpoint, and a JSON API — all
-running inside the Cloudflare free tier (Workers + D1 + Durable Objects + R2).
+A single-tenant, self-hosted Fitbit-device vitals monitor using **Google Health API v4**, Cloudflare Workers, D1 and R2. It provides a Svelte dashboard, read-only JSON API and Prometheus exporter.
 
 ## Features
 
-- **Webhook-first ingestion**: Fitbit Subscription notifications drive sleep / activities / body
-  fetches; cron is reduced to 4 jobs handling only what webhooks can't (heart-rate intraday,
-  device info, daily fallback for missed deliveries, and the R2 archive sweep). Total ~6 req/h —
-  ~96 % of the 150 req/h Fitbit quota stays free.
-- **Signed webhook endpoint**: `POST /webhook/fitbit` verifies `HMAC-SHA1(body,
-  FITBIT_CLIENT_SECRET)` before accepting any payload, preserving the "no auth-protected
-  endpoints" invariant for the rest of the API.
-- **Durable Object**-serialised OAuth refresh so concurrent cron / webhook invocations can never
-  burn a one-shot `refresh_token`.
-- **Prometheus `/metrics`** with freshness, rate-limit, and token-expiry gauges for true
-  observability (see [`docs/metrics.md`](./docs/metrics.md)).
-- **Svelte 5 + uPlot** dashboard served from the same Worker as static assets — Dashboard view
-  with latest cards, History view with selectable metric / date range / intraday day.
-- **R2 long-term archive** for intraday data beyond the 7-day retention window (zero egress cost).
-- **139 tests**: 131 Worker unit tests on an in-memory fake D1/R2, 4
-  `@cloudflare/vitest-plugin` smoke tests running in a real miniflare runtime, and 4
-  backfill CLI regression tests using synthetic subprocess responses.
-- **GitHub Actions CI/CD** that lints, type-checks, tests, builds, applies D1 migrations and
-  deploys on every push to `main`.
+- Cron polling: HR and activity every 15 minutes; devices and daily health/sleep/body measurements hourly for today and yesterday.
+- Durable Object-serialized OAuth refresh with no same-run retry, per-source error gates and safe status metadata.
+- Idempotent daily upserts and minute-normalized intraday keys; existing D1/R2 history retained.
+- Public read-only endpoints and GUI. **Measurements are public**: deploy only if that is acceptable. There is no login or write endpoint.
+- Existing `fitbit_` metric names retained for compatibility. See [metric definitions](docs/metrics.md) for upstream cutover differences.
 
-## Architecture at a glance
-
-```
-Fitbit Web API ─── OAuth 2.0 (PKCE) ───┐
-       │ POST /webhook/fitbit (signed) │
-       ▼                               ▼
-   ┌─────────── Cloudflare Worker ───────────┐   HTTPS
-   │  Webhook + Cron (×4) ─► TokenStore (DO) │◄──────── Prometheus / Grafana (/metrics)
-   │      │                  │      │        │
-   │      │                  ▼      ▼        │
-   │      └─► D1 (vitals / daily / tokens)   │◄──────── Svelte GUI (/, /#history)
-   │                         │                │
-   │                         └─► R2 archive   │◄──────── Any HTTP client (/api/vitals/*)
-   └──────────────────────────────────────────┘
+```text
+Google Health API ← Cron collector → D1 → JSON / Prometheus / GUI
+Google OAuth      ← TokenStore DO       ↘ R2 intraday archive
 ```
 
-See [`docs/DESIGN.md`](./docs/DESIGN.md) for the full design,
-[`docs/architecture.md`](./docs/architecture.md) for the infra breakdown,
-[`docs/fitbit-api.md`](./docs/fitbit-api.md) for the Fitbit API cheat-sheet,
-and [`docs/metrics.md`](./docs/metrics.md) for the Prometheus metrics catalog.
+See [design](docs/DESIGN.md), [infrastructure](docs/architecture.md), and [Google Health mapping](docs/google-health-api.md).
 
-## Prerequisites
+## Prerequisites and owner setup
 
-- **Node.js 24 LTS** and **pnpm** (this repo pins `pnpm@9.12.0`)
-- **Cloudflare** account with Workers + D1 + R2 enabled (free tier is sufficient)
-- **Fitbit Developer** account with a **Personal** application:
-  - OAuth 2.0 Application Type: `Personal` *(required — gives automatic Intraday API access)*
-  - Callback URL: `http://localhost:48125/callback`
-  - **Subscriber** created for the same app: dev.fitbit.com → your app → **Subscriber Endpoints**
-    → create a Subscriber **without filling in the endpoint URL yet**. Fitbit issues a
-    *Subscriber ID* (numeric) and a *Verification Code* — keep both. The URL is added later in
-    step 5, *after* the Worker is deployed, so Fitbit's first verification GET hits a live
-    `/webhook/fitbit` route.
+- Node 24 LTS, pnpm 9, a Cloudflare account with Workers/D1/R2, and `cf` authentication.
+- A Fitbit account migrated/linked to the Google account in the Google Health mobile app.
+- A Google Cloud project with `health.googleapis.com` enabled. Project creation and API enablement may use `gcloud`; OAuth client creation cannot.
+- In the Google Cloud Console, configure Google Auth Platform branding/support email, **External** audience and these Data Access scopes:
+  - `https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly`
+  - `https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly`
+  - `https://www.googleapis.com/auth/googlehealth.sleep.readonly`
+  - `https://www.googleapis.com/auth/googlehealth.settings.readonly`
+- Set the consent screen to **In production**, even while unverified. A single-user app may use the unverified-app consent warning (100-user cap); Testing refresh tokens expire after seven days. Create an OAuth client of type **Desktop app**, and keep its ID/secret private.
 
 ## Getting started
 
-### 1. Provision Cloudflare resources
+### 1. Provision resources
 
 ```sh
-pnpm install
-pnpm --filter @fitbit-vital-monitor/worker d1:create
-pnpm --filter @fitbit-vital-monitor/worker r2:create
+pnpm install --frozen-lockfile
+pnpm --filter @fitbit-vital-monitor/worker exec cf login
+export CLOUDFLARE_ACCOUNT_ID=<your-account-id>
+pnpm --filter @fitbit-vital-monitor/worker exec cf d1 create --name fitbit_vital_monitor
+pnpm --filter @fitbit-vital-monitor/worker exec cf r2 buckets create --name fitbit-vital-monitor-archive
 ```
 
-Copy the printed **D1 `id`** into `DB` in `apps/worker/cloudflare.config.ts`, and replace the
-D1 ID in the worker's `d1:migrate:*` scripts and `.github/workflows/ci-cd.yml`.
-For remote resource commands, set `CLOUDFLARE_ACCOUNT_ID` explicitly (especially when your
-login can access multiple accounts). Authenticate locally with
-`pnpm --filter @fitbit-vital-monitor/worker exec cf auth login`, or supply `CLOUDFLARE_API_TOKEN`.
+Set the returned D1 ID and resource names in `apps/worker/cloudflare.config.ts` and the D1 migration scripts/workflow if hosting your own copy. **For an existing deployment, reuse the existing D1, R2 and TokenStore; do not create replacements.** Resource commands require an explicit account ID if your login sees multiple accounts.
 
-`cloudflare.config.ts` defines bindings, the SQLite `TokenStore` export, and cron schedules.
-`wrangler.config.ts` supplies bundler settings (including `../gui/dist` assets). Wrangler
-remains a devDependency because `cf build` delegates bundling to it. Both cf and the tests
-use `cloudflare.config.ts`; the legacy `wrangler.toml` has been removed after CI validation.
+### 2. Run local OAuth consent
 
-### 2. Run the OAuth bootstrap
+Set `GOOGLE_HEALTH_CLIENT_ID` and `GOOGLE_HEALTH_CLIENT_SECRET` in your local environment securely, then run:
 
 ```sh
-FITBIT_CLIENT_ID=xxxxxx FITBIT_CLIENT_SECRET=yyyyyy pnpm bootstrap
+pnpm bootstrap
 ```
 
-The CLI spins up a loopback HTTP server on port 48125, opens the Fitbit consent screen in your
-browser and completes the Authorization Code + PKCE flow. The legacy bootstrap still prints
-Wrangler commands; use the equivalent cf commands below to store the credentials.
+The script opens Google consent and listens on `http://127.0.0.1:48125/callback` (override with `PORT`). Approve all four read-only scopes and proceed through the unverified-app warning. It checks account linking and granted scopes, writes the refresh token to a mode-0600 temporary file, and prints a `cf` command using that file. Tokens are not printed. Complete bootstrap on the machine with your browser/loopback connection.
 
-### 3. Store the secrets and apply migrations
+### 3. Store secrets and migrate
+
+Run resource operations from `apps/worker`. Use protected files rather than shell-history values:
 
 ```sh
 cd apps/worker
-# Each cf secret update reads its value from stdin. Use protected files, not shell history.
-pnpm exec cf workers secrets update FITBIT_REFRESH_TOKEN_SEED --worker fitbit-vital-monitor --type secret_text < /secure/refresh-token
-pnpm exec cf workers secrets update FITBIT_CLIENT_ID --worker fitbit-vital-monitor --type secret_text < /secure/client-id
-pnpm exec cf workers secrets update FITBIT_CLIENT_SECRET --worker fitbit-vital-monitor --type secret_text < /secure/client-secret
-pnpm exec cf workers secrets update FITBIT_SUBSCRIBER_VERIFY --worker fitbit-vital-monitor --type secret_text < /secure/subscriber-verify
+pnpm exec cf workers secrets update GOOGLE_HEALTH_CLIENT_ID --worker fitbit-vital-monitor --type secret_text < /secure/client-id
+pnpm exec cf workers secrets update GOOGLE_HEALTH_CLIENT_SECRET --worker fitbit-vital-monitor --type secret_text < /secure/client-secret
+# Use the actual protected refresh-token path printed by bootstrap:
+pnpm exec cf workers secrets update GOOGLE_HEALTH_REFRESH_TOKEN --worker fitbit-vital-monitor --type secret_text < /secure/refresh-token
+pnpm exec cf d1 migrations apply da06585e-d2c6-42ee-b2cc-4e2f125be900 --dir ../../migrations
 cd ../..
-pnpm --filter @fitbit-vital-monitor/worker d1:migrate:remote
 ```
 
-### 4. Deploy
+Migration 0003 purges dead Fitbit tokens, creates OAuth metadata and source-status tables, and retains vitals/archive history. Google credentials require fresh consent; old Fitbit tokens cannot be migrated. Remove temporary credential files once stored securely.
+
+### 4. Deploy and verify
 
 ```sh
-pnpm deploy:worker   # builds the GUI then runs `cf deploy`
+pnpm build:gui
+pnpm --filter @fitbit-vital-monitor/worker exec cf build
+pnpm --filter @fitbit-vital-monitor/worker exec cf deploy --prebuilt --dry-run
+# Operator-approved production deployment only:
+pnpm --filter @fitbit-vital-monitor/worker exec cf deploy --prebuilt
 ```
 
-> `pnpm deploy` is a pnpm built-in — use `deploy:worker` or `pnpm run deploy:worker`.
-
-### 5. Verify the Subscriber endpoint and register Subscriptions
-
-Now that the Worker is live, point Fitbit at it and register the per-collection subscriptions.
-
-**5a. Add the endpoint URL in the Fitbit Developer portal.** Open your Subscriber from the
-Prerequisites step and set its endpoint URL to
-`https://<your-worker>.workers.dev/webhook/fitbit` (Type: `JSON`). Fitbit immediately sends a
-verification `GET /webhook/fitbit?verify=<code>`; the Worker matches it against
-`FITBIT_SUBSCRIBER_VERIFY` and returns 204. The endpoint should turn green / **Verified**. If it
-stays red, the secret value doesn't match the portal's Verification Code — re-run
-`pnpm --filter @fitbit-vital-monitor/worker secret:put FITBIT_SUBSCRIBER_VERIFY < /secure/subscriber-verify` and re-trigger verification.
-
-**5b. Register the `sleep` / `activities` / `body` subscriptions.** Pass an access token
-(printed by `pnpm bootstrap`) and the **Subscriber ID** from the portal:
-
-```sh
-FITBIT_ACCESS_TOKEN=<access_token from bootstrap> \
-FITBIT_SUBSCRIBER_ID=<subscriber id from dev.fitbit.com> \
-pnpm subscribe
-```
-
-This is idempotent — re-running it against the same subscription IDs is a no-op on Fitbit's side.
-
-The first webhook delivery (within minutes of your next watch sync) populates the dashboard and
-exposes `/metrics`. Heart-rate intraday and device info still arrive via cron on their own
-cadence.
+Cron fires at the next quarter-hour/hour. Verify `collector_status` source states and last-success times, newest measurement timestamps and counts across two ticks, and archive object keys. Record the first successful Google collection timestamp as the definition cutover. Do not put measurements or credentials in logs/issues. After cutover verification, the operator deletes the four obsolete Fitbit Worker secrets with `cf workers secrets delete`; no subscriptions need registration. Legacy notification URLs now return 404 without upstream calls.
 
 ## Usage
 
-After deployment the Worker URL (`https://<name>.workers.dev`) serves:
-
-| Path | What |
+| Route | Purpose |
 | :-- | :-- |
-| `/` | Svelte dashboard (latest cards + devices) |
-| `/#history` | Metric history with daily / intraday toggle |
-| `/api/vitals/latest` | Latest intraday + daily values + devices (JSON) |
-| `/api/vitals/daily?metric=…&from=YYYY-MM-DD&to=YYYY-MM-DD` | Daily series |
-| `/api/vitals/intraday?metric=…&date=YYYY-MM-DD` | Intraday samples for a given day (7-day retention) |
-| `/metrics` | Prometheus exposition (see `docs/metrics.md`) |
-| `/webhook/fitbit` | Fitbit Subscription notification receiver (signed) + verification challenge |
-| `/healthz` | Liveness probe |
+| `/` | Dashboard |
+| `/healthz` | Health check |
+| `/api/vitals/latest` | Latest intraday/daily values and devices |
+| `/api/vitals/daily?from=YYYY-MM-DD&to=YYYY-MM-DD&metric=steps` | Daily history |
+| `/api/vitals/intraday?date=YYYY-MM-DD&metric=heart_rate` | Intraday history |
+| `/metrics` | Prometheus text |
 
-Point Prometheus at `/metrics` with a 30–60 s scrape interval — scrape frequency and Fitbit
-pull frequency are independent.
+Scrape every 30–60 seconds if desired; scraping never triggers upstream calls. Data freshness depends on watch → phone → Google Health sync, with a 15-minute polling cadence, not scrape frequency.
 
-### Upgrading an existing (cron-only) deployment to webhook-first
+### Backfilling
 
-If you deployed a pre-webhook version of this Worker, migrate without downtime. D1 / R2 /
-`auth_tokens` are untouched. The order matters: the Worker must be live with `/webhook/fitbit`
-*before* you register the endpoint URL on Fitbit's side, otherwise Fitbit's verification GET
-will hit the old worker (no such route → 404 → endpoint marked unverified). Set
-`CLOUDFLARE_ACCOUNT_ID` for all remote cf resource commands below; replace the explicit
-D1 ID if you use a different database.
+The legacy intraday CLI was removed because it used retired Fitbit endpoints and token storage. Gap backfill from 2026-11-02 and idempotent R2 merging are a separate migration step; this collection cutover alone polls today and yesterday. Do not replay historical intraday records into the old append-only archive path. Google has no history-age limit, but migrated data availability varies. One-day rollups avoid the 14/90-day range caps. See [API limits](docs/google-health-api.md#history-and-backfill-limits).
 
-**1. Create a Subscriber on the Fitbit side — without an endpoint URL**
+### Re-consent and failures
 
-[dev.fitbit.com/apps](https://dev.fitbit.com/apps) → your app → **Subscriber Endpoints** →
-create a new Subscriber and **leave the endpoint URL field empty for now**. Copy the issued
-**Verification Code** and **Subscriber ID** (numeric). Filling the URL at this stage would
-trigger Fitbit's verification immediately against your still-old Worker, which would fail.
-
-**2. Add the new secret and deploy the new Worker**
-
-```sh
-git pull
-cd apps/worker
-pnpm exec cf workers secrets update FITBIT_SUBSCRIBER_VERIFY --worker fitbit-vital-monitor --type secret_text < /secure/subscriber-verify
-cd ../..
-pnpm deploy:worker
-```
-
-`cloudflare.config.ts` cron schedules are unchanged at the time-slot level (`*/15`, `0 *`, `0 23`,
-`0 */4`); the deploy just swaps each handler for its slimmed-down replacement and exposes
-`/webhook/fitbit`. The secret takes effect immediately for new requests — no second deploy
-needed.
-
-**3. Add the endpoint URL → Fitbit verifies → register Subscriptions**
-
-Back in the Fitbit Developer portal, edit the Subscriber from step 1 and set the endpoint URL
-to `https://<your-worker>.workers.dev/webhook/fitbit`. Fitbit sends a verification GET against
-the now-live Worker — the endpoint should turn green / **Verified**. If it stays red, the
-secret value doesn't match the portal's Verification Code; re-set it with
-`pnpm --filter @fitbit-vital-monitor/worker secret:put FITBIT_SUBSCRIBER_VERIFY < /secure/subscriber-verify`
-and re-trigger verification from the portal.
-
-Then fetch the current access token from D1 and register the per-collection subscriptions
-(idempotent):
-
-```sh
-ACCESS_TOKEN=$(pnpm --filter @fitbit-vital-monitor/worker exec cf d1 query \
-  da06585e-d2c6-42ee-b2cc-4e2f125be900 --sql "SELECT access_token FROM auth_tokens WHERE id=1" \
-  | jq -er '.[0].results[0].access_token')
-
-FITBIT_ACCESS_TOKEN="$ACCESS_TOKEN" \
-FITBIT_SUBSCRIBER_ID=<subscriber id from Fitbit portal> \
-pnpm subscribe
-
-unset ACCESS_TOKEN
-```
-
-Tail the Worker (`pnpm --filter @fitbit-vital-monitor/worker exec cf observability tail --worker fitbit-vital-monitor`) and sync your
-watch — you should see `POST /webhook/fitbit 204` lines as `activities`/`sleep`/`body`
-notifications arrive.
-
-> **Rollback**: `git checkout` the previous commit and re-deploy. The Subscription registrations
-> remain on Fitbit's side; notifications hit the old worker and 404 harmlessly. To purge them,
-> `DELETE /1/user/-/{collection}/apiSubscriptions/{id}.json` against Fitbit (small edit to
-> `scripts/subscribe.ts`).
-
-### Backfilling intraday data
-
-When the high-frequency cron misses a window (CPU limit, deploy outage, transient
-failure) and the gap is still inside Fitbit's 7-day intraday retention, replay it
-through `INSERT OR IGNORE`:
-
-```sh
-# Required for remote D1 access, including the token read in dry-run mode.
-export CLOUDFLARE_ACCOUNT_ID=<your-cloudflare-account-id>
-
-# Dry-run: reads the token and fetches Fitbit samples, prints SQL, writes nothing.
-pnpm backfill:intraday -- --date 2026-04-19 --from 20:00
-
-# Apply for real:
-pnpm backfill:intraday -- --date 2026-04-19 --from 20:00 --apply
-```
-
-The script reads the current `access_token` from D1, calls Fitbit's 1-minute
-intraday endpoint, filters to `[--from, --to]` (local time in `--tz`, default
-`Asia/Tokyo` / full day) and writes via `cf d1 raw <database-id> --batch @<file.json>`.
-The script uses the explicit D1 ID `da06585e-d2c6-42ee-b2cc-4e2f125be900`; update it when
-using a different database. The JSON batch is stored in a temporary mode-0600 file and
-removed afterward. Existing rows are no-ops thanks to the
-`UNIQUE(metric_type, timestamp)` constraint. cf D1 commands are remote by default; the
-backfill script's dry run skips the write but still reads the current remote OAuth token.
-
-### Re-bootstrapping
-
-If the `auth_tokens` row is lost, Fitbit revokes consent, or the Worker is idle long enough for
-the `refresh_token` to expire: re-run `pnpm bootstrap`, overwrite `FITBIT_REFRESH_TOKEN_SEED`,
-then delete the `auth_tokens` row so the Worker falls back to the new seed on the next cron
-tick.
-
-```sh
-pnpm --filter @fitbit-vital-monitor/worker exec cf d1 query \
-  da06585e-d2c6-42ee-b2cc-4e2f125be900 --sql "DELETE FROM auth_tokens"
-```
-
-If consent was revoked, the Subscription registrations on Fitbit's side are dropped too — re-run
-`pnpm subscribe` after the new bootstrap completes.
+If consent is revoked, refresh credentials expire, or scopes were withheld, rerun bootstrap and replace the configured refresh-token secret. Its credential fingerprint releases auth gates automatically; no DO reset or measurement deletion is required. ACCOUNT_NOT_LINKED requires linking the account in the mobile app first. A transient error backs off until a later tick; permanent per-source failures stay gated instead of retrying every tick.
 
 ## Development
 
-### Local dev server
-
-Two terminals — Vite proxies `/api/*` and `/metrics` to `cf dev`:
-
 ```sh
-# Terminal 1: Worker on :8787
 cp apps/worker/.dev.vars.example apps/worker/.dev.vars
-# fill in FITBIT_CLIENT_ID / FITBIT_CLIENT_SECRET / FITBIT_REFRESH_TOKEN_SEED / FITBIT_SUBSCRIBER_VERIFY
+# Fill the three GOOGLE_HEALTH_* values privately; never commit this file.
 pnpm --filter @fitbit-vital-monitor/worker d1:migrate:local
 pnpm dev:worker
-
-# Terminal 2: Svelte GUI on :5173 with HMR
+# In another terminal:
 pnpm dev:gui
 ```
 
-Crons don't fire automatically in `cf dev`. Open the Local Explorer at
-`http://localhost:8787/cdn-cgi/local/explorer` to invoke the configured scheduled triggers:
-`*/15 * * * *` (heart-rate intraday), `0 * * * *` (devices), `0 23 * * *`
-(daily fallback, 08:00 JST), and `0 */4 * * *` (R2 archive sweep).
-
-Webhook notifications can't be exercised against `localhost` — Fitbit pushes to a public URL.
-Two options for testing:
-
-- **Tunnel**: expose `cf dev` via [`cloudflared tunnel`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) and temporarily point your Subscriber Endpoint at the tunnel URL.
-- **Replay locally**: copy a real signed payload (or sign one with `apps/worker/src/fitbit/webhook-signature.ts`) and `curl` it at `http://localhost:8787/webhook/fitbit` with the `X-Fitbit-Signature` header.
-
-### Checks
+Use `cf dev` Local Explorer (`/cdn-cgi/local/explorer`) to exercise scheduled events. Local migrations require `--local` and use `.cloudflare/state`; remote migration is the CLI default. No webhook replay tooling is needed.
 
 ```sh
-pnpm lint        # biome
-pnpm typecheck   # tsc on worker + scripts + svelte-check on gui
-pnpm test        # Worker unit/runtime tests + synthetic backfill CLI regression tests
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm build:gui
 ```
 
-The worker package has two test suites:
-
-- `test:unit` — Node tests backed by an in-memory fake D1 (better-sqlite3) and fake R2.
-- `test:workers` — real Workers runtime via `@cloudflare/vitest-plugin` (miniflare), loading
-  `cloudflare.config.ts` with explicit synthetic secrets and local D1 migrations.
-
-The scripts package also tests the backfill CLI's dry-run/apply command construction, cf raw
-response parsing, protected batch file cleanup, and failure cases without contacting remote
-services. Its `--apply` test mocks the subprocess boundary; it never writes production data.
+Tests use synthetic Google Health fixtures, fake D1/R2 unit tests and Workers-runtime smoke tests. Use Node 24 consistently with native better-sqlite3 dependencies.
 
 ### CI/CD
 
-[`.github/workflows/ci-cd.yml`](./.github/workflows/ci-cd.yml) verifies pushes to `main` and
-PRs targeting `main` using Node 24 LTS. It installs the pinned dependencies, lints, type-checks,
-builds the GUI, runs both test suites, runs `cf build`, and validates the build with
-`cf deploy --prebuilt --dry-run` without Cloudflare credentials.
+[CI](.github/workflows/ci-cd.yml) uses Node 24 LTS, installs pinned dependencies, lints, type-checks, builds GUI, runs unit/runtime tests, builds with `cf build`, and validates `cf deploy --prebuilt --dry-run` without credentials. On main, a separate job applies D1 migrations and deploys the exact build artifact. Only migration/deploy steps receive `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; telemetry is disabled. Existing `d1_migrations` history is retained.
 
-On `main`, a separate job downloads that exact Build Output Specification artifact, applies
-D1 migrations with `cf d1 migrations apply <database-id> --dir ../../migrations`, and runs
-`cf deploy --prebuilt`. Only the migration and deploy steps receive Cloudflare credentials.
-`CF_SEND_TELEMETRY=false` is set for the workflow. The `d1_migrations` table remains compatible
-with Wrangler's migration history; existing migrations are not re-applied.
-
-Required GitHub repository secrets:
-
-| Secret | How to obtain |
-| :-- | :-- |
-| `CLOUDFLARE_API_TOKEN` | [dash.cloudflare.com/profile/api-tokens](https://dash.cloudflare.com/profile/api-tokens) → **Create Token** → use the "Edit Cloudflare Workers" template, then add **D1 : Edit** and **R2 Storage : Edit** on the same account. (The newer R2 SQL / R2 Data Catalog permissions are not required.) |
-| `CLOUDFLARE_ACCOUNT_ID` | Shown in the Cloudflare dashboard sidebar. Required explicitly for remote resource commands. |
-
-Fitbit secrets (`FITBIT_CLIENT_ID` / `FITBIT_CLIENT_SECRET` / `FITBIT_REFRESH_TOKEN_SEED` /
-`FITBIT_SUBSCRIBER_VERIFY`) are **not** managed by CI — they live as Worker Secrets and are
-untouched by `cf deploy` unless explicitly supplied through `--secrets-file`.
+The API token needs Workers Scripts Edit, D1 Edit and R2 Storage Edit on the same account. Google Health secrets live in Worker Secrets, not CI. `wrangler` stays installed as cf's internal bundler; operations use **cf only**.
 
 ## Troubleshooting
 
-**Fitbit returns `403 PERMISSION_DENIED` on intraday endpoints.** Your app is not registered
-as `Personal`. Open [dev.fitbit.com/apps](https://dev.fitbit.com/apps) → your app → set
-**OAuth 2.0 Application Type** to `Personal` and save. Existing tokens keep working after the
-change.
-
-**No pending migrations on first `d1:migrate:remote`.** The `d1_migrations` metadata table
-already records the files. Verify from `apps/worker` with
-`pnpm exec cf d1 query da06585e-d2c6-42ee-b2cc-4e2f125be900 --sql "SELECT name FROM d1_migrations"`.
-`cf d1 migrations apply` is remote by default; always add `--local` for local development.
-Local scripts use `.cloudflare/state`, shared with `cf dev`.
-
-**cf cannot find a resource or asks for an account.** Export `CLOUDFLARE_ACCOUNT_ID` before
-remote D1, R2, or secret commands. cf resource commands use IDs (not D1 binding names) and do
-not infer the account from the project configuration.
-
-**cf build asks for Wrangler.** Keep `wrangler` installed in `apps/worker/node_modules`;
-cf uses it as the bundler, while `wrangler.config.ts` provides its build settings. Build the
-GUI first (`pnpm build:gui`) so the assets directory exists.
-
-**Dashboard shows empty `intraday` but `daily` is populated.** The Fitbit cloud hasn't received
-any new 1-minute samples since the last watch sync — this is normal and resolves at the next
-watch↔phone↔cloud sync (~15 min cadence).
-
-**Nothing happens after deploy.** Cron triggers fire on their own schedule — `*/15` at the next
-`:00 / :15 / :30 / :45`. Check `pnpm --filter @fitbit-vital-monitor/worker exec cf observability tail --worker fitbit-vital-monitor`
-for live logs.
-
-**Webhook isn't pushing.** Confirm in the Fitbit Developer portal that the Subscriber Endpoint
-URL points at `https://<your-worker>.workers.dev/webhook/fitbit` and shows a green
-**Verified** status. If it's red, the verification challenge failed — check that
-`FITBIT_SUBSCRIBER_VERIFY` matches the *Verification Code* shown in the portal exactly. After
-fixing, re-trigger verification from the portal. Then run `pnpm subscribe` to (re)register the
-collection-level subscriptions.
-
-**Webhook returns 401.** The signature check rejected the request — usually `FITBIT_CLIENT_SECRET`
-in the Worker doesn't match the OAuth app credentials Fitbit signs with. Re-set the secret with
-`pnpm --filter @fitbit-vital-monitor/worker secret:put FITBIT_CLIENT_SECRET < /secure/client-secret`.
+- **Auth required:** Check Google publishing status, all granted scopes, account linking and the three configured Google secrets; re-consent if necessary. Do not repeatedly delete status rows to bypass gates.
+- **No pending migrations:** Query `d1_migrations`; the schema may already be applied. Use `--local` only for development.
+- **cf asks for an account/resource:** Export `CLOUDFLARE_ACCOUNT_ID`; use D1 IDs rather than binding names.
+- **cf build asks for Wrangler/assets:** Keep the worker's bundler dependency installed and run `pnpm build:gui` first.
+- **Old measurements with successful collectors:** Sync the watch and Google Health app. A successful empty response is not a collector failure.
+- **No data immediately after deploy:** Wait for scheduled ticks. Inspect source-state metadata and `cf observability tail --worker fitbit-vital-monitor` from the worker directory.
 
 ## License
 
-MIT. See [`LICENSE`](./LICENSE).
+MIT — see [LICENSE](LICENSE).

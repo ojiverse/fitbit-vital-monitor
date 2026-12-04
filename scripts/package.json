@@ -5,10 +5,7 @@
   "type": "module",
   "scripts": {
     "bootstrap": "tsx bootstrap.ts",
-    "subscribe": "tsx subscribe.ts",
-    "backfill:intraday": "tsx backfill-intraday.ts",
-    "typecheck": "tsc --noEmit",
-    "test": "tsx --test backfill-intraday.test.ts"
+    "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "@types/node": "22.10.2",
