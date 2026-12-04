@@ -1,127 +1,112 @@
 import { DurableObject } from "cloudflare:workers";
-import { type StoredToken, getToken, upsertToken } from "./db/tokens";
-import { refreshAccessToken } from "./fitbit/auth";
-import { FitbitAuthError } from "./fitbit/errors";
+import {
+  getCollectorStatus,
+  isSourceGated,
+  recordFailure,
+  recordSuccess,
+} from "./db/collector-status";
+import { UpstreamError } from "./google-health/errors";
+import { credentialFingerprint, refreshAccessToken } from "./google-health/oauth";
 import type { Env } from "./types";
 
-const REFRESH_WINDOW_MS = 30 * 60 * 1000;
-const DO_STORAGE_KEY = "token";
-
-// DO storage (strongly consistent, local to the singleton DO) is the
-// authoritative record for the rotated refresh_token. D1 mirrors the same row
-// for observability (`wrangler d1 execute ... SELECT ... FROM auth_tokens`).
-// A D1 write failure after a successful Fitbit rotation must not lose the new
-// refresh_token — Fitbit invalidates the old one on rotation, so losing the
-// new one locks the Worker out until an operator runs bootstrap manually.
-type StoredTokenJson = {
-  readonly accessToken: string;
-  readonly refreshToken: string;
-  readonly expiresAt: string;
-  readonly scope: string;
-  readonly fitbitUserId: string;
-  readonly updatedAt: string;
+const STORAGE_KEY = "google-health-token";
+const REFRESH_WINDOW_MS = 5 * 60 * 1000;
+export type StoredGoogleToken = {
+  accessToken: string;
+  refreshToken: string | undefined;
+  expiresAt: string;
+  scope: string;
+  fingerprint: string;
 };
 
 export class TokenStore extends DurableObject<Env> {
+  // The runtime serializes incoming events; this chain also protects direct concurrent invocations.
+  private pending: Promise<string> | undefined;
+
   async getValidToken(): Promise<string> {
-    return this.ctx.blockConcurrencyWhile(async () => {
-      const token = await this.loadToken();
-      if (token && token.expiresAt.getTime() - Date.now() > REFRESH_WINDOW_MS) {
-        return token.accessToken;
-      }
-      try {
-        const refreshed = await this.refresh(token?.refreshToken);
-        return refreshed.accessToken;
-      } catch (e) {
-        if (this.shouldFallbackToSeed(e, token?.refreshToken)) {
-          console.warn(
-            "[token-store] stored refresh_token rejected; falling back to FITBIT_REFRESH_TOKEN_SEED",
-          );
-          const refreshed = await this.refresh(this.env.FITBIT_REFRESH_TOKEN_SEED);
-          return refreshed.accessToken;
-        }
-        throw e;
-      }
+    if (this.pending) return this.pending;
+    this.pending = this.ctx.blockConcurrencyWhile(() => this.loadOrRefresh());
+    try {
+      return await this.pending;
+    } finally {
+      this.pending = undefined;
+    }
+  }
+
+  async invalidateAccessToken(): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const token = await this.ctx.storage.get<StoredGoogleToken>(STORAGE_KEY);
+      if (token)
+        await this.ctx.storage.put(STORAGE_KEY, { ...token, expiresAt: new Date(0).toISOString() });
     });
   }
 
-  // Fall back to the seed only when (a) the failure was a Fitbit-side auth
-  // rejection, (b) we actually had a stored token distinct from the seed, and
-  // (c) a seed is configured. This rescues a common deadlock (rotation
-  // succeeded on Fitbit's side but we failed to persist the new token), while
-  // avoiding an infinite retry loop when the seed itself is already stale.
-  private shouldFallbackToSeed(error: unknown, storedRefreshToken: string | undefined): boolean {
-    if (!(error instanceof FitbitAuthError)) return false;
-    if (!this.env.FITBIT_REFRESH_TOKEN_SEED) return false;
-    if (!storedRefreshToken) return false;
-    return storedRefreshToken !== this.env.FITBIT_REFRESH_TOKEN_SEED;
-  }
-
-  private async loadToken(): Promise<StoredToken | null> {
-    const doToken = await this.ctx.storage.get<StoredTokenJson>(DO_STORAGE_KEY);
-    if (doToken) {
-      return {
-        accessToken: doToken.accessToken,
-        refreshToken: doToken.refreshToken,
-        expiresAt: new Date(doToken.expiresAt),
-        scope: doToken.scope,
-        fitbitUserId: doToken.fitbitUserId,
-        updatedAt: new Date(doToken.updatedAt),
-      };
-    }
-    // First call on this DO (or operator just wiped it): seamlessly migrate
-    // existing deployments by reading the D1 mirror once. The next persist
-    // writes to both, and DO storage takes over as the source of truth.
-    return getToken(this.env.DB);
-  }
-
-  private async persist(stored: StoredToken): Promise<void> {
-    const serialized: StoredTokenJson = {
-      accessToken: stored.accessToken,
-      refreshToken: stored.refreshToken,
-      expiresAt: stored.expiresAt.toISOString(),
-      scope: stored.scope,
-      fitbitUserId: stored.fitbitUserId,
-      updatedAt: stored.updatedAt.toISOString(),
-    };
-    await this.ctx.storage.put(DO_STORAGE_KEY, serialized);
-    try {
-      await upsertToken(this.env.DB, stored);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      console.error(
-        `[token-store] D1 mirror write failed (DO storage authoritative; mirror will self-heal next refresh): ${msg}`,
-      );
-    }
-  }
-
-  private async refresh(existingRefreshToken: string | undefined): Promise<StoredToken> {
-    const refreshToken = existingRefreshToken ?? this.env.FITBIT_REFRESH_TOKEN_SEED;
-    if (!refreshToken) {
-      throw new Error(
-        "No refresh_token available. Run `pnpm bootstrap` and set FITBIT_REFRESH_TOKEN_SEED.",
-      );
-    }
-    const response = await refreshAccessToken(
-      this.env.FITBIT_CLIENT_ID,
-      this.env.FITBIT_CLIENT_SECRET,
-      refreshToken,
+  private async loadOrRefresh(): Promise<string> {
+    await this.ctx.storage.delete("token");
+    const fingerprint = await credentialFingerprint(
+      this.env.GOOGLE_HEALTH_CLIENT_ID ?? "",
+      this.env.GOOGLE_HEALTH_REFRESH_TOKEN ?? "",
     );
+    const version = this.env.WORKER_VERSION?.id ?? "google-health-v1";
     const now = new Date();
-    const stored: StoredToken = {
-      accessToken: response.access_token,
-      refreshToken: response.refresh_token,
-      expiresAt: new Date(now.getTime() + response.expires_in * 1000),
-      scope: response.scope,
-      fitbitUserId: response.user_id,
-      updatedAt: now,
-    };
-    await this.persist(stored);
-    return stored;
+    const status = await getCollectorStatus(this.env.DB, "oauth");
+    if (isSourceGated(status, fingerprint, version, now)) {
+      throw new UpstreamError(
+        status?.state === "transient_error" ? "transient" : "auth",
+        status?.error_status ?? null,
+        status?.error_reason ?? "AUTH_REQUIRED",
+      );
+    }
+    const stored = await this.ctx.storage.get<StoredGoogleToken>(STORAGE_KEY);
+    const token = stored?.fingerprint === fingerprint ? stored : undefined;
+    if (token && Date.parse(token.expiresAt) - now.getTime() > REFRESH_WINDOW_MS) {
+      await this.mirror(token, now);
+      await recordSuccess(this.env.DB, "oauth", fingerprint, version, now);
+      return token.accessToken;
+    }
+    try {
+      if (
+        !this.env.GOOGLE_HEALTH_CLIENT_ID ||
+        !this.env.GOOGLE_HEALTH_CLIENT_SECRET ||
+        !this.env.GOOGLE_HEALTH_REFRESH_TOKEN
+      ) {
+        throw new UpstreamError("auth", null, "MISSING_CREDENTIALS");
+      }
+      const response = await refreshAccessToken(
+        this.env.GOOGLE_HEALTH_CLIENT_ID,
+        this.env.GOOGLE_HEALTH_CLIENT_SECRET,
+        token?.refreshToken ?? this.env.GOOGLE_HEALTH_REFRESH_TOKEN,
+      );
+      const refreshed: StoredGoogleToken = {
+        accessToken: response.access_token,
+        refreshToken: response.refresh_token ?? token?.refreshToken,
+        expiresAt: new Date(now.getTime() + response.expires_in * 1000).toISOString(),
+        scope: response.scope ?? token?.scope ?? "",
+        fingerprint,
+      };
+      // Persist rotated refresh tokens before any D1 write. There is no fallback or second fetch.
+      await this.ctx.storage.put(STORAGE_KEY, refreshed);
+      await this.mirror(refreshed, now);
+      await recordSuccess(this.env.DB, "oauth", fingerprint, version, now);
+      return refreshed.accessToken;
+    } catch (error) {
+      const safe = await recordFailure(this.env.DB, "oauth", error, fingerprint, version, now);
+      console.error(
+        `[collector] source=oauth status=${safe.status ?? "none"} reason=${safe.reason}`,
+      );
+      throw safe;
+    }
+  }
+
+  private async mirror(token: StoredGoogleToken, now: Date): Promise<void> {
+    await this.env.DB.prepare(`INSERT INTO oauth_state (id, expires_at, scope, fingerprint, updated_at)
+      VALUES (1, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET expires_at=excluded.expires_at,
+      scope=excluded.scope, fingerprint=excluded.fingerprint, updated_at=excluded.updated_at`)
+      .bind(token.expiresAt, token.scope, token.fingerprint, now.toISOString())
+      .run();
   }
 }
 
 export async function getAccessToken(env: Env): Promise<string> {
-  const stub = env.TOKEN_STORE.get(env.TOKEN_STORE.idFromName("singleton"));
-  return stub.getValidToken();
+  return env.TOKEN_STORE.get(env.TOKEN_STORE.idFromName("singleton")).getValidToken();
 }
