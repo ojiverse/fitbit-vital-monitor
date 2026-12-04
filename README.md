@@ -81,8 +81,8 @@ login can access multiple accounts). Authenticate locally with
 
 `cloudflare.config.ts` defines bindings, the SQLite `TokenStore` export, and cron schedules.
 `wrangler.config.ts` supplies bundler settings (including `../gui/dist` assets). Wrangler
-remains a devDependency because `cf build` delegates bundling to it. The old `wrangler.toml`
-is retained temporarily for CI validation; cf and the tests use `cloudflare.config.ts`.
+remains a devDependency because `cf build` delegates bundling to it. Both cf and the tests
+use `cloudflare.config.ts`; the legacy `wrangler.toml` has been removed after CI validation.
 
 ### 2. Run the OAuth bootstrap
 
@@ -184,7 +184,7 @@ cd ../..
 pnpm deploy:worker
 ```
 
-`wrangler.toml` cron schedules are unchanged at the time-slot level (`*/15`, `0 *`, `0 23`,
+`cloudflare.config.ts` cron schedules are unchanged at the time-slot level (`*/15`, `0 *`, `0 23`,
 `0 */4`); the deploy just swaps each handler for its slimmed-down replacement and exposes
 `/webhook/fitbit`. The secret takes effect immediately for new requests — no second deploy
 needed.
