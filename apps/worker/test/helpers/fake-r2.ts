@@ -1,5 +1,6 @@
 type StoredObject = {
   readonly key: string;
+  readonly etag: string;
   readonly body: string;
   readonly httpMetadata: { contentType?: string };
 };
@@ -10,6 +11,7 @@ export type FakeR2 = R2Bucket & {
 
 export function createFakeR2(): FakeR2 {
   const store = new Map<string, StoredObject>();
+  let revision = 0;
   const bucket = {
     async head(key: string): Promise<R2Object | null> {
       const obj = store.get(key);
@@ -20,6 +22,7 @@ export function createFakeR2(): FakeR2 {
       if (!obj) return null;
       return {
         key,
+        etag: obj.etag,
         async text() {
           return obj.body;
         },
@@ -35,10 +38,22 @@ export function createFakeR2(): FakeR2 {
     async put(
       key: string,
       value: string | ReadableStream | ArrayBuffer | Blob,
-      options?: { httpMetadata?: { contentType?: string } },
-    ): Promise<R2Object> {
+      options?: {
+        httpMetadata?: { contentType?: string };
+        onlyIf?: { etagMatches?: string; etagDoesNotMatch?: string };
+      },
+    ): Promise<R2Object | null> {
+      const previous = store.get(key);
+      if (options?.onlyIf?.etagMatches && previous?.etag !== options.onlyIf.etagMatches)
+        return null;
+      if (options?.onlyIf?.etagDoesNotMatch === "*" && previous) return null;
       const body = typeof value === "string" ? value : String(value);
-      const entry: StoredObject = { key, body, httpMetadata: options?.httpMetadata ?? {} };
+      const entry: StoredObject = {
+        key,
+        etag: String(++revision),
+        body,
+        httpMetadata: options?.httpMetadata ?? {},
+      };
       store.set(key, entry);
       return { key, size: body.length } as unknown as R2Object;
     },

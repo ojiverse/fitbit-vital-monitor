@@ -143,15 +143,19 @@ export async function countDaily(db: D1Database): Promise<number> {
 export async function selectIntradayOlderThan(
   db: D1Database,
   cutoffIso: string,
+  maxDays = 3,
 ): Promise<ReadonlyArray<{ timestamp: string; metricType: string; value: number }>> {
   const rows = await db
     .prepare(
       `SELECT timestamp, metric_type, value
        FROM vitals
-       WHERE timestamp < ?
+       WHERE timestamp < ? AND substr(timestamp, 1, 10) IN (
+         SELECT DISTINCT substr(timestamp, 1, 10) FROM vitals
+         WHERE timestamp < ? ORDER BY 1 LIMIT ?
+       )
        ORDER BY timestamp ASC`,
     )
-    .bind(cutoffIso)
+    .bind(cutoffIso, cutoffIso, maxDays)
     .all<{ timestamp: string; metric_type: string; value: number }>();
   return rows.results.map((r) => ({
     timestamp: r.timestamp,

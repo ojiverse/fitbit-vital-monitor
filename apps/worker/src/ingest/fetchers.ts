@@ -1,3 +1,4 @@
+import { RETENTION_MS, mergeArchive } from "../cron/archive";
 import { replaceDevices } from "../db/devices";
 import { insertIntradaySamples, upsertDaily } from "../db/vitals";
 import * as gh from "../google-health/endpoints";
@@ -93,12 +94,25 @@ export async function fetchHeight(env: Env, token: string, date: string): Promis
     .first<{ value: number }>();
   if (weight) await daily(env, date, "bmi", gh.computeBmi(weight.value, height));
 }
-export async function fetchHeartIntraday(env: Env, token: string, date: string): Promise<void> {
+export async function fetchHeartIntraday(
+  env: Env,
+  token: string,
+  date: string,
+  backfill = false,
+): Promise<void> {
   const heart = await gh.getHeartRateIntraday(token, date, env.USER_TIMEZONE);
+  const samples = heart.map((p) => ({ ...p, metricType: "heart_rate" as const }));
+  const cutoff = Date.now() - RETENTION_MS;
   await insertIntradaySamples(
     env.DB,
-    heart.map((p) => ({ ...p, metricType: "heart_rate" })),
+    samples.filter((p) => !backfill || Date.parse(p.timestamp) >= cutoff),
   );
+  if (backfill) {
+    await mergeArchive(
+      env.ARCHIVE,
+      samples.filter((p) => Date.parse(p.timestamp) < cutoff),
+    );
+  }
 }
 export async function fetchDevices(env: Env, token: string): Promise<void> {
   const devices = await gh.getDevices(token);

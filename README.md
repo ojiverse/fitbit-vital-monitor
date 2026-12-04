@@ -96,7 +96,11 @@ Scrape every 30–60 seconds if desired; scraping never triggers upstream calls.
 
 ### Backfilling
 
-The legacy intraday CLI was removed because it used retired Fitbit endpoints and token storage. Gap backfill from 2026-11-02 and idempotent R2 merging are a separate migration step; this collection cutover alone polls today and yesterday. Do not replay historical intraday records into the old append-only archive path. Google has no history-age limit, but migrated data availability varies. One-day rollups avoid the 14/90-day range caps. See [API limits](docs/google-health-api.md#history-and-backfill-limits).
+The 15-minute cron automatically backfills one local day per tick, starting at **2026-11-02** (the last partially collected day) and ending at yesterday. It selects the oldest day missing sleep duration, steps, or heart-rate coverage. Recent HR coverage is checked in D1; for days entirely outside the seven-day retention window, it checks the UTC R2 archive objects covering that local day. Object presence is a coarse coverage check, not proof that every minute was available upstream.
+
+Each selected day fetches the daily metrics and minute-level HR. Daily writes upsert and recent HR inserts ignore duplicate timestamps. HR samples older than seven days go directly to R2. The archive merges by `(metricType, timestamp)`, preserves existing measurements, and sorts JSONL rows without changing object keys or format. The retention sweep processes at most three UTC days per run and deletes D1 rows only after successful archive writes. No backfill date before 2026-11-02 is selected; a Tokyo day can add samples to the previous UTC day's archive object while preserving its older measurements.
+
+No manual CLI replay or production write is needed to start backfill after deployment. Approximately 33 available days take 8–9 hours of ticks. A day with missing upstream sleep, steps, or HR remains eligible and is retried on later ticks; a genuinely empty day can therefore hold up subsequent dates. Source error gates and back-off still apply, and failed sources are not retried within a run. Google has no history-age limit, but migrated data availability varies. One-day rollups avoid the 14/90-day range caps. See [API limits](docs/google-health-api.md#history-and-backfill-limits).
 
 ### Re-consent and failures
 
