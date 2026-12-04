@@ -67,6 +67,67 @@ describe("runArchive", () => {
     expect(env.ARCHIVE.store.size).toBe(4);
   });
 
+  it("retains expired rows inserted after the archive snapshot was selected", async () => {
+    const env = createFakeEnv();
+    const archived = {
+      timestamp: "2024-06-08T11:59:00.000Z",
+      metricType: "heart_rate" as const,
+      value: 60,
+    };
+    const lateRows = [
+      { ...archived, timestamp: "2024-06-08T11:58:00.000Z" },
+      { ...archived, metricType: "steps" as const },
+    ];
+    await insertIntradaySamples(env.DB, [archived]);
+    const put = env.ARCHIVE.put.bind(env.ARCHIVE);
+    vi.spyOn(env.ARCHIVE, "put").mockImplementationOnce(async (key, value, options) => {
+      await insertIntradaySamples(env.DB, lateRows);
+      return put(key, value, options);
+    });
+
+    await runArchive(env);
+
+    const body = env.ARCHIVE.store.get("archive/2024-06-08.jsonl")?.body ?? "";
+    expect(
+      body
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line)),
+    ).toEqual([archived]);
+    expect(
+      await env.DB.prepare(
+        "SELECT timestamp, metric_type AS metricType, value FROM vitals ORDER BY timestamp",
+      ).all(),
+    ).toMatchObject({ results: lateRows });
+
+    await runArchive(env);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM vitals").first()).toEqual({ n: 0 });
+    expect(env.ARCHIVE.store.get("archive/2024-06-08.jsonl")?.body.trim().split("\n")).toHaveLength(
+      3,
+    );
+  });
+
+  it("deletes large snapshots in bounded batches", async () => {
+    const env = createFakeEnv();
+    await insertIntradaySamples(
+      env.DB,
+      Array.from({ length: 205 }, (_, minute) => ({
+        timestamp: new Date(Date.UTC(2024, 5, 5, 0, minute)).toISOString(),
+        metricType: "heart_rate" as const,
+        value: 60,
+      })),
+    );
+    const batch = vi.spyOn(env.DB, "batch");
+
+    await runArchive(env);
+
+    expect(batch.mock.calls.map(([statements]) => statements.length)).toEqual([100, 100, 5]);
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM vitals").first()).toEqual({ n: 0 });
+    expect(env.ARCHIVE.store.get("archive/2024-06-05.jsonl")?.body.trim().split("\n")).toHaveLength(
+      205,
+    );
+  });
+
   it("does not delete D1 samples when the archive write fails", async () => {
     const env = createFakeEnv();
     await insertIntradaySamples(env.DB, [

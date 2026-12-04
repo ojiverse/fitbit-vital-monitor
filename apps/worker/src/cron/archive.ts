@@ -55,10 +55,15 @@ export async function runArchive(env: Env): Promise<void> {
   const rows = await selectIntradayOlderThan(env.DB, cutoffIso, 3);
   if (rows.length === 0) return;
   await mergeArchive(env.ARCHIVE, rows);
-  // Only delete days successfully persisted, never the unprocessed backlog.
-  for (const day of new Set(rows.map((row) => row.timestamp.slice(0, 10)))) {
-    await env.DB.prepare("DELETE FROM vitals WHERE timestamp < ? AND substr(timestamp, 1, 10) = ?")
-      .bind(cutoffIso, day)
-      .run();
+  // A collector can insert expired rows while R2 is being written. Delete only
+  // persisted snapshot keys, not their whole day, so those late rows survive.
+  const batchSize = 100;
+  const statement = env.DB.prepare("DELETE FROM vitals WHERE metric_type = ? AND timestamp = ?");
+  for (let offset = 0; offset < rows.length; offset += batchSize) {
+    await env.DB.batch(
+      rows
+        .slice(offset, offset + batchSize)
+        .map((row) => statement.bind(row.metricType, row.timestamp)),
+    );
   }
 }
