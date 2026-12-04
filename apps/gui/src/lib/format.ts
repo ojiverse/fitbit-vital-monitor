@@ -1,3 +1,5 @@
+import { type CollectionInfo, sourceCadenceSeconds } from "../../../shared/collection";
+
 export function formatNumber(v: number, digits = 1): string {
   if (!Number.isFinite(v)) return "—";
   if (Number.isInteger(v)) return v.toLocaleString("en-US");
@@ -68,6 +70,40 @@ export function classifyFreshness(
   if (diffDays <= 0) return { level: "live", ageSeconds };
   if (diffDays === 1) return { level: "fresh", ageSeconds };
   return { level: "stale", ageSeconds };
+}
+
+export function classifyCollectionFreshness(
+  iso: string,
+  sampleSource: "intraday" | "daily",
+  metric: string,
+  collection: CollectionInfo | undefined,
+  now: Date = new Date(),
+): { level: FreshnessLevel | "delayed" | "unavailable"; reason?: string } {
+  const sample = classifyFreshness(iso, sampleSource, now);
+  // An older API has no collector status. Keep its sample-only classification.
+  if (!collection) return sample;
+  const oauth = collection.sources.find((s) => s.source === "oauth");
+  const source = collection.metricSources[metric];
+  const status = collection.sources.find((s) => s.source === source);
+  const failing = oauth && oauth.state !== "ok" ? oauth : status;
+  if (failing && failing.state !== "ok") {
+    return {
+      level: "unavailable",
+      reason: failing.state === "auth_required" ? "auth required" : "upstream error",
+    };
+  }
+  const success = status?.lastSuccessAt ? Date.parse(status.lastSuccessAt) : Number.NaN;
+  if (
+    !status ||
+    !Number.isFinite(success) ||
+    now.getTime() - success > 2 * sourceCadenceSeconds(source ?? "") * 1000
+  ) {
+    return { level: "unavailable", reason: "collector inactive" };
+  }
+  if (sample.level === "stale") {
+    return { level: "delayed", reason: "upstream has no newer data" };
+  }
+  return sample;
 }
 
 export function formatDuration(seconds: number): string {

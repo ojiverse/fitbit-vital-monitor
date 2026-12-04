@@ -66,6 +66,7 @@
   const unknownSamples = $derived(allSamples.filter((s) => !METRIC_BY_ID[s.metricType]));
 
   const devices = $derived(data?.devices ?? []);
+  const lastSyncAt = $derived(devices.map((d) => d.lastSyncAt).sort().at(-1));
 
   const FEATURED_IDS = ["heart_rate", "sleep_duration", "steps", "distance"] as const;
   const featuredSamples = $derived<ReadonlyArray<Sample>>(
@@ -112,7 +113,15 @@
     </span>
     <span class="freshness-legend__item">
       <span class="freshness freshness--stale"><span class="freshness__dot"></span>Stale</span>
-      <span class="freshness-legend__desc">それ以上経過</span>
+      <span class="freshness-legend__desc">それ以上経過 (収集状態が不明)</span>
+    </span>
+    <span class="freshness-legend__item">
+      <span class="freshness freshness--delayed"><span class="freshness__dot"></span>Delayed</span>
+      <span class="freshness-legend__desc">収集は正常、上流に新しいデータなし。端末の最終同期を確認</span>
+    </span>
+    <span class="freshness-legend__item">
+      <span class="freshness freshness--unavailable"><span class="freshness__dot"></span>Unavailable</span>
+      <span class="freshness-legend__desc">認証・上流エラー、または収集の停止</span>
     </span>
   </div>
 </section>
@@ -134,6 +143,8 @@
             value={s.value}
             timestamp={s.timestamp}
             source={s.source}
+            collection={data.collection}
+            {lastSyncAt}
             featured
           />
         {/each}
@@ -159,6 +170,8 @@
               value={s.value}
               timestamp={s.timestamp}
               source={s.source}
+              collection={data.collection}
+              {lastSyncAt}
             />
           {/each}
           {#if cat.id === "heart"}
@@ -188,6 +201,8 @@
             value={s.value}
             timestamp={s.timestamp}
             source={s.source}
+            collection={data.collection}
+            {lastSyncAt}
           />
         {/each}
       </div>

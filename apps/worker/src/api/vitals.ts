@@ -1,5 +1,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
+import { METRIC_SOURCES } from "../../../shared/collection";
+import { listCollectorStatus } from "../db/collector-status";
 import { selectDevices } from "../db/devices";
 import {
   selectAllLatest,
@@ -13,12 +15,24 @@ import { addDays } from "../util/time";
 export const vitalsApp = new Hono<HonoEnv>();
 
 vitalsApp.get("/latest", async (c) => {
-  const [intraday, daily, devices] = await Promise.all([
+  const [intraday, daily, devices, statuses] = await Promise.all([
     selectAllLatest(c.env.DB),
     selectLatestDaily(c.env.DB),
     selectDevices(c.env.DB),
+    listCollectorStatus(c.env.DB),
   ]);
-  return c.json({ intraday, daily, devices });
+  const collection = {
+    sources: statuses.map((status) => ({
+      source: status.source,
+      state: status.state,
+      lastSuccessAt: status.last_success_at,
+      lastAttemptAt: status.last_attempt_at,
+      errorStatus: status.error_status,
+      errorReason: status.error_reason,
+    })),
+    metricSources: METRIC_SOURCES,
+  };
+  return c.json({ intraday, daily, devices, collection });
 });
 
 const dailyQuery = z.object({

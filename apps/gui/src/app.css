@@ -533,6 +533,14 @@ button:hover {
   background: color-mix(in srgb, var(--warn) 14%, transparent);
   border-color: color-mix(in srgb, var(--warn) 35%, transparent);
 }
+.freshness--delayed {
+  color: #f2b45c;
+  background: rgba(242, 180, 92, 0.12);
+}
+.freshness--unavailable {
+  color: #f47174;
+  background: rgba(244, 113, 116, 0.12);
+}
 .freshness--unknown {
   color: var(--fg-mute);
   background: transparent;

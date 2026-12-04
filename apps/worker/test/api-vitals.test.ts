@@ -1,8 +1,11 @@
 import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
+import { METRIC_SOURCES } from "../../shared/collection";
 import { vitalsApp } from "../src/api/vitals";
+import { recordFailure, recordSuccess } from "../src/db/collector-status";
 import { upsertDevice } from "../src/db/devices";
 import { insertIntradaySamples, upsertDaily } from "../src/db/vitals";
+import { UpstreamError } from "../src/google-health/errors";
 import type { HonoEnv } from "../src/types";
 import { createFakeEnv } from "./helpers/fake-env";
 
@@ -26,16 +29,52 @@ describe("GET /api/vitals/latest", () => {
       batteryLevel: 55,
       lastSyncAt: "2024-06-15T11:50:00.000Z",
     });
+    await recordSuccess(
+      env.DB,
+      "steps",
+      "private-fingerprint",
+      "version",
+      new Date("2024-06-15T12:00:00Z"),
+    );
+    await recordFailure(
+      env.DB,
+      "oauth",
+      new UpstreamError("auth", 400, "invalid_grant"),
+      "private-fingerprint",
+      "version",
+      new Date("2024-06-15T12:01:00Z"),
+    );
     const res = await buildApp().request("/api/vitals/latest", {}, env);
     expect(res.status).toBe(200);
     const json = (await res.json()) as {
       intraday: Array<{ metricType: string; value: number }>;
       daily: Array<{ metricType: string; value: number }>;
       devices: Array<{ id: string; batteryLevel: number | null }>;
+      collection: { sources: unknown[]; metricSources: Record<string, string> };
     };
     expect(json.intraday.find((r) => r.metricType === "heart_rate")?.value).toBe(74);
     expect(json.daily.find((r) => r.metricType === "steps")?.value).toBe(9001);
     expect(json.devices[0]?.batteryLevel).toBe(55);
+    expect(json.collection.metricSources).toEqual(METRIC_SOURCES);
+    expect(json.collection.sources).toEqual([
+      {
+        source: "oauth",
+        state: "auth_required",
+        lastAttemptAt: "2024-06-15T12:01:00.000Z",
+        lastSuccessAt: null,
+        errorStatus: 400,
+        errorReason: "invalid_grant",
+      },
+      {
+        source: "steps",
+        state: "ok",
+        lastAttemptAt: "2024-06-15T12:00:00.000Z",
+        lastSuccessAt: "2024-06-15T12:00:00.000Z",
+        errorStatus: null,
+        errorReason: null,
+      },
+    ]);
+    expect(JSON.stringify(json)).not.toContain("private-fingerprint");
   });
 });
 
