@@ -1,12 +1,14 @@
 <script lang="ts">
   import { METRIC_BY_ID, CATEGORY_BY_ID } from "../lib/metric-catalog";
   import {
-    classifyFreshness,
+    classifyCollectionFreshness,
     formatAbsoluteTime,
     formatAge,
     formatDailyAge,
     formatNumber,
   } from "../lib/format";
+
+  import type { CollectionInfo } from "../../../shared/collection";
 
   type Props = {
     metric: string;
@@ -14,8 +16,10 @@
     timestamp: string;
     source: "intraday" | "daily";
     featured?: boolean;
+    collection?: CollectionInfo | undefined;
+    lastSyncAt?: string | undefined;
   };
-  const { metric, value, timestamp, source, featured = false }: Props = $props();
+  const { metric, value, timestamp, source, featured = false, collection, lastSyncAt }: Props = $props();
 
   const entry = $derived(METRIC_BY_ID[metric]);
   const accent = $derived(entry ? CATEGORY_BY_ID[entry.category].accent : "#9aa0a6");
@@ -27,7 +31,12 @@
   const label = $derived(entry?.label ?? metric);
   const unit = $derived(entry?.unit ?? "");
   const description = $derived(entry?.description ?? "");
-  const freshness = $derived(classifyFreshness(timestamp, source));
+  const freshness = $derived(classifyCollectionFreshness(timestamp, source, metric, collection));
+  const collectionMessage = $derived(
+    freshness.level === "delayed"
+      ? `upstream has no newer data; device last synced ${lastSyncAt ? formatAbsoluteTime(lastSyncAt) : "unknown"}`
+      : freshness.level === "unavailable" ? freshness.reason : undefined,
+  );
   const freshnessLabel = $derived(
     freshness.level === "live"
       ? "Live"
@@ -35,6 +44,8 @@
         ? "Fresh"
         : freshness.level === "stale"
           ? "Stale"
+          : freshness.level === "delayed" ? "Delayed"
+          : freshness.level === "unavailable" ? "Unavailable"
           : "—",
   );
   const ageText = $derived(source === "daily" ? formatDailyAge(timestamp) : formatAge(timestamp));
@@ -62,7 +73,7 @@
         <span class="metric-card__subtitle">単位: {unit}</span>
       {/if}
     </div>
-    <span class="freshness freshness--{freshness.level}" title={absoluteText}>
+    <span class="freshness freshness--{freshness.level}" title={collectionMessage ?? absoluteText}>
       <span class="freshness__dot"></span>
       {freshnessLabel}
     </span>
@@ -75,6 +86,10 @@
 
   {#if description}
     <p class="metric-card__desc">{description}</p>
+  {/if}
+
+  {#if collectionMessage}
+    <p class="metric-card__desc" role="status">{collectionMessage}</p>
   {/if}
 
   <footer class="metric-card__foot">

@@ -1,3 +1,5 @@
+import type { CollectionInfo } from "../../../shared/collection";
+
 export type LatestSample = {
   readonly metricType: string;
   readonly timestamp: string;
@@ -16,6 +18,7 @@ export type LatestResponse = {
   readonly intraday: ReadonlyArray<LatestSample>;
   readonly daily: ReadonlyArray<LatestSample>;
   readonly devices: ReadonlyArray<DeviceInfo>;
+  readonly collection?: CollectionInfo;
 };
 
 export type IntradayPoint = {

@@ -1,7 +1,7 @@
 import { Hono } from "hono";
+import { listCollectorStatus } from "../db/collector-status";
 import { selectDevices } from "../db/devices";
-import { selectRateLimit } from "../db/rate-limit";
-import { getToken } from "../db/tokens";
+import { selectOAuthState } from "../db/oauth-state";
 import { selectAllLatest, selectDailyRange, selectLatestDaily } from "../db/vitals";
 import { renderExposition } from "../metrics/exposition";
 import type { HonoEnv } from "../types";
@@ -13,11 +13,11 @@ metricsApp.get("/", async (c) => {
   const now = new Date();
   const today = todayInTimezone(c.env.USER_TIMEZONE, now);
   const yesterday = addDays(today, -1);
-  const [intradayLatest, dailyLatest, rateLimit, token, sleepRows, devices] = await Promise.all([
+  const [intradayLatest, dailyLatest, collectors, token, sleepRows, devices] = await Promise.all([
     selectAllLatest(c.env.DB),
     selectLatestDaily(c.env.DB),
-    selectRateLimit(c.env.DB),
-    getToken(c.env.DB),
+    listCollectorStatus(c.env.DB),
+    selectOAuthState(c.env.DB),
     selectDailyRange(c.env.DB, "sleep_duration", yesterday, today),
     selectDevices(c.env.DB),
   ]);
@@ -29,7 +29,7 @@ metricsApp.get("/", async (c) => {
     now,
     intradayLatest,
     dailyLatest,
-    rateLimit,
+    collectors,
     token,
     sleepStages,
     devices,

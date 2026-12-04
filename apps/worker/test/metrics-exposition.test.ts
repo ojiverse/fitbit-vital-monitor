@@ -12,18 +12,9 @@ describe("renderExposition", () => {
         { metricType: "azm_fat_burn", timestamp: "2024-06-15", value: 12 },
         { metricType: "azm_cardio", timestamp: "2024-06-15", value: 3 },
       ],
-      rateLimit: {
-        limitTotal: 150,
-        remaining: 137,
-        resetAt: new Date("2024-06-15T12:00:30Z"),
-      },
+      collectors: [],
       token: {
-        accessToken: "A",
-        refreshToken: "R",
         expiresAt: new Date("2024-06-15T20:00:00Z"),
-        scope: "",
-        fitbitUserId: "u",
-        updatedAt: new Date("2024-06-15T11:00:00Z"),
       },
       sleepStages: [{ stage: "deep", seconds: 3600 }],
       devices: [
@@ -41,8 +32,7 @@ describe("renderExposition", () => {
     expect(output).toContain('fitbit_active_zone_minutes_today{zone="fat_burn"} 12');
     expect(output).toContain('fitbit_active_zone_minutes_today{zone="cardio"} 3');
     expect(output).toContain("fitbit_steps_today 8432");
-    expect(output).toContain("fitbit_api_rate_limit_remaining 137");
-    expect(output).toContain("fitbit_api_rate_limit_total 150");
+    expect(output).not.toContain("fitbit_api_rate_limit_");
     expect(output).toContain("fitbit_token_expires_at_timestamp_seconds 1718481600");
     expect(output).toContain('fitbit_sleep_stage_seconds{stage="deep"} 3600');
     expect(output).toContain(
@@ -58,7 +48,7 @@ describe("renderExposition", () => {
         { metricType: "unknown_metric", timestamp: "2024-06-15T00:00:00Z", value: 1 },
       ],
       dailyLatest: [],
-      rateLimit: null,
+      collectors: [],
       token: null,
       sleepStages: [],
       devices: [],

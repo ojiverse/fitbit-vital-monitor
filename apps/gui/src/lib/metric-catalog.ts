@@ -1,3 +1,5 @@
+export { METRIC_SOURCES } from "../../../shared/collection";
+
 export type MetricCategory =
   | "heart"
   | "respiratory"

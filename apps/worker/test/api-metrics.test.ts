@@ -1,10 +1,11 @@
 import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
+import { METRIC_SOURCES } from "../../shared/collection";
 import { metricsApp } from "../src/api/metrics";
-import { upsertRateLimit } from "../src/db/rate-limit";
-import { upsertToken } from "../src/db/tokens";
+import { recordFailure, recordSuccess } from "../src/db/collector-status";
 import { insertIntradaySamples, upsertDaily } from "../src/db/vitals";
-import type { HonoEnv } from "../src/types";
+import { UpstreamError } from "../src/google-health/errors";
+import type { HonoEnv, MetricType } from "../src/types";
 import { addDays, todayInTimezone } from "../src/util/time";
 import { createFakeEnv } from "./helpers/fake-env";
 
@@ -21,27 +22,40 @@ describe("GET /metrics", () => {
       { timestamp: "2024-06-15T11:55:00.000Z", metricType: "heart_rate", value: 72 },
     ]);
     await upsertDaily(env.DB, "2024-06-15", "steps", 8000);
-    await upsertRateLimit(env.DB, {
-      limitTotal: 150,
-      remaining: 140,
-      resetAt: new Date(Date.now() + 60_000),
-    });
-    await upsertToken(env.DB, {
-      accessToken: "A",
-      refreshToken: "R",
-      expiresAt: new Date(Date.now() + 3600_000),
-      scope: "",
-      fitbitUserId: "U",
-      updatedAt: new Date(),
-    });
+    await env.DB.prepare("INSERT INTO rate_limit_state VALUES (1, 150, 140, ?, ?)")
+      .bind(new Date().toISOString(), new Date().toISOString())
+      .run();
+    await env.DB.prepare("INSERT INTO oauth_state VALUES (1, ?, '', 'fingerprint', ?)")
+      .bind("2024-06-15T20:00:00.000Z", new Date().toISOString())
+      .run();
+    await recordSuccess(
+      env.DB,
+      "steps",
+      "fingerprint",
+      "version",
+      new Date("2024-06-15T12:00:00Z"),
+    );
+    await recordFailure(
+      env.DB,
+      "sleep",
+      new UpstreamError("permanent", 403, "PERMISSION_DENIED"),
+      "fingerprint",
+      "version",
+      new Date(),
+    );
     const res = await buildApp().request("/metrics", {}, env);
     expect(res.status).toBe(200);
     expect(res.headers.get("Content-Type") ?? "").toContain("text/plain");
     const body = await res.text();
     expect(body).toContain("fitbit_heart_rate_bpm 72");
     expect(body).toContain("fitbit_steps_today 8000");
-    expect(body).toContain("fitbit_api_rate_limit_total 150");
-    expect(body).toContain("fitbit_token_expires_at_timestamp_seconds");
+    expect(body).not.toContain("fitbit_api_rate_limit_");
+    expect(body).toContain("fitbit_token_expires_at_timestamp_seconds 1718481600");
+    expect(body).toContain('fitbit_collector_up{source="steps"} 1');
+    expect(body).toContain('fitbit_collector_up{source="sleep"} 0');
+    expect(body).toContain(
+      'fitbit_collector_last_success_timestamp_seconds{source="steps"} 1718452800',
+    );
   });
 
   it("includes sleep stages from the most recent sleep_duration meta", async () => {
@@ -61,6 +75,39 @@ describe("GET /metrics", () => {
     const body = await res.text();
     expect(body).toContain('fitbit_sleep_stage_seconds{stage="deep"} 3600');
     expect(body).toContain('fitbit_sleep_stage_seconds{stage="rem"} 7200');
+  });
+
+  it("keeps the complete legacy metric family set except rate-limit gauges", async () => {
+    const env = createFakeEnv();
+    await insertIntradaySamples(env.DB, [
+      { metricType: "heart_rate", timestamp: "2024-06-15T12:00:00.000Z", value: 72 },
+    ]);
+    for (const metric of Object.keys(METRIC_SOURCES) as MetricType[]) {
+      if (metric !== "heart_rate")
+        await upsertDaily(
+          env.DB,
+          todayInTimezone(env.USER_TIMEZONE),
+          metric,
+          1,
+          metric === "sleep_duration" ? { stages: { deep: 60 } } : undefined,
+        );
+    }
+    await env.DB.prepare(
+      "INSERT INTO oauth_state VALUES (1, '2024-06-15T20:00:00.000Z', '', 'fingerprint', '2024-06-15')",
+    ).run();
+    await env.DB.prepare(
+      "INSERT INTO devices VALUES ('test', 'TRACKER', 80, '2024-06-15T12:00:00Z', '2024-06-15T12:00:00Z')",
+    ).run();
+    await recordSuccess(
+      env.DB,
+      "steps",
+      "fingerprint",
+      "version",
+      new Date("2024-06-15T12:00:00Z"),
+    );
+    const body = await (await buildApp().request("/metrics", {}, env)).text();
+    const families = [...body.matchAll(/^# TYPE (\S+) gauge$/gm)].map((m) => m[1]).sort();
+    expect(families).toMatchSnapshot();
   });
 
   it("tolerates an empty database", async () => {

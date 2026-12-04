@@ -1,7 +1,6 @@
+import type { CollectorStatus } from "../db/collector-status";
 import type { DeviceRow } from "../db/devices";
-import type { StoredToken } from "../db/tokens";
 import type { LatestSample } from "../db/vitals";
-import type { RateLimitSnapshot } from "../types";
 
 type Labels = Readonly<Record<string, string>>;
 type MetricDef = {
@@ -95,8 +94,8 @@ export type ExpositionInput = {
   readonly now: Date;
   readonly intradayLatest: ReadonlyArray<LatestSample>;
   readonly dailyLatest: ReadonlyArray<LatestSample>;
-  readonly rateLimit: RateLimitSnapshot | null;
-  readonly token: StoredToken | null;
+  readonly collectors: ReadonlyArray<CollectorStatus>;
+  readonly token: { readonly expiresAt: Date } | null;
   readonly sleepStages: ReadonlyArray<{ readonly stage: string; readonly seconds: number }>;
   readonly devices: ReadonlyArray<DeviceRow>;
 };
@@ -130,28 +129,26 @@ export function renderExposition(input: ExpositionInput): string {
     );
   }
 
-  if (input.rateLimit) {
+  for (const collector of input.collectors) {
+    const labels = { source: collector.source };
     emit(
       {
-        name: "fitbit_api_rate_limit_remaining",
-        help: "Remaining Fitbit API requests in the current window.",
+        name: "fitbit_collector_up",
+        help: "Whether the last collection attempt for a source succeeded (1 or 0).",
       },
-      input.rateLimit.remaining,
+      collector.state === "ok" ? 1 : 0,
+      labels,
     );
-    emit(
-      {
-        name: "fitbit_api_rate_limit_total",
-        help: "Total Fitbit API requests allowed in the current window.",
-      },
-      input.rateLimit.limitTotal,
-    );
-    emit(
-      {
-        name: "fitbit_api_rate_limit_reset_seconds",
-        help: "Seconds until the Fitbit rate-limit window resets.",
-      },
-      Math.max(0, Math.round((input.rateLimit.resetAt.getTime() - input.now.getTime()) / 1000)),
-    );
+    if (collector.last_success_at) {
+      emit(
+        {
+          name: "fitbit_collector_last_success_timestamp_seconds",
+          help: "Unix timestamp of the last successful collection for a source.",
+        },
+        Math.round(Date.parse(collector.last_success_at) / 1000),
+        labels,
+      );
+    }
   }
 
   if (input.token) {
