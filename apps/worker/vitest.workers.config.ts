@@ -8,10 +8,9 @@ export default defineConfig({
       miniflare: {
         bindings: {
           TEST_MIGRATIONS: await readD1Migrations("../../migrations"),
-          FITBIT_CLIENT_ID: "test-client-id",
-          FITBIT_CLIENT_SECRET: "test-client-secret",
-          FITBIT_REFRESH_TOKEN_SEED: "test-seed-refresh",
-          FITBIT_SUBSCRIBER_VERIFY: "test-subscriber-verify",
+          GOOGLE_HEALTH_CLIENT_ID: "test-client-id",
+          GOOGLE_HEALTH_CLIENT_SECRET: "test-client-secret",
+          GOOGLE_HEALTH_REFRESH_TOKEN: "test-refresh",
         },
       },
     })),
