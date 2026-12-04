@@ -1,186 +1,159 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
-import { platform } from "node:os";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { platform, tmpdir } from "node:os";
+import { join } from "node:path";
 
 const SCOPES = [
-  "activity",
-  "heartrate",
-  "sleep",
-  "oxygen_saturation",
-  "respiratory_rate",
-  "temperature",
-  "weight",
-  "cardio_fitness",
-  "settings",
-  "profile",
-].join(" ");
+  "googlehealth.activity_and_fitness.readonly",
+  "googlehealth.health_metrics_and_measurements.readonly",
+  "googlehealth.sleep.readonly",
+  "googlehealth.settings.readonly",
+].map((scope) => `https://www.googleapis.com/auth/${scope}`);
 
-const DEFAULT_PORT = 48125;
+class BootstrapInstruction extends Error {}
 
-function main(): Promise<void> {
-  const clientId = process.env.FITBIT_CLIENT_ID;
-  const clientSecret = process.env.FITBIT_CLIENT_SECRET;
-  if (!clientId || !clientSecret) {
-    console.error(
-      "Missing FITBIT_CLIENT_ID or FITBIT_CLIENT_SECRET env vars. Obtain them from https://dev.fitbit.com/apps and re-run.",
+async function main(): Promise<void> {
+  const clientId = process.env.GOOGLE_HEALTH_CLIENT_ID;
+  const clientSecret = process.env.GOOGLE_HEALTH_CLIENT_SECRET;
+  if (!clientId || !clientSecret)
+    throw new BootstrapInstruction(
+      "Set GOOGLE_HEALTH_CLIENT_ID and GOOGLE_HEALTH_CLIENT_SECRET from a Google OAuth Desktop app client.",
     );
-    process.exit(1);
-  }
-  const port = Number(process.env.PORT ?? DEFAULT_PORT);
-  const redirectUri = `http://localhost:${port}/callback`;
-  const codeVerifier = base64UrlEncode(randomBytes(64));
-  const codeChallenge = base64UrlEncode(createHash("sha256").update(codeVerifier).digest());
-  const state = base64UrlEncode(randomBytes(16));
+  const port = Number(process.env.PORT ?? 48125);
+  const redirectUri = `http://127.0.0.1:${port}/callback`;
+  const verifier = randomBytes(64).toString("base64url");
+  const state = randomBytes(32).toString("base64url");
+  const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  authUrl.search = new URLSearchParams({
+    response_type: "code",
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    scope: SCOPES.join(" "),
+    access_type: "offline",
+    prompt: "consent",
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    code_challenge_method: "S256",
+    state,
+  }).toString();
 
-  const authUrl = new URL("https://www.fitbit.com/oauth2/authorize");
-  authUrl.searchParams.set("response_type", "code");
-  authUrl.searchParams.set("client_id", clientId);
-  authUrl.searchParams.set("scope", SCOPES);
-  authUrl.searchParams.set("redirect_uri", redirectUri);
-  authUrl.searchParams.set("code_challenge", codeChallenge);
-  authUrl.searchParams.set("code_challenge_method", "S256");
-  authUrl.searchParams.set("state", state);
-
-  console.log("Opening browser for Fitbit authorization...");
-  console.log(`If it does not open automatically, visit:\n${authUrl.toString()}\n`);
-  openInBrowser(authUrl.toString());
-
-  return new Promise((resolve, reject) => {
-    const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
-      if (!req.url) {
-        res.writeHead(400).end("bad request");
-        return;
-      }
-      const url = new URL(req.url, `http://localhost:${port}`);
+  await new Promise<void>((resolve, reject) => {
+    let processing = false;
+    const server = createServer(async (req, res) => {
+      const url = new URL(req.url ?? "/", redirectUri);
       if (url.pathname !== "/callback") {
-        res.writeHead(404).end("not found");
+        res.writeHead(404).end("Not found");
         return;
       }
-      const code = url.searchParams.get("code");
-      const returnedState = url.searchParams.get("state");
-      const error = url.searchParams.get("error");
-      if (error) {
-        res.writeHead(400).end(`OAuth error: ${error}`);
-        server.close();
-        reject(new Error(`Authorization failed: ${error}`));
+      if (url.searchParams.get("state") !== state) {
+        res.writeHead(400).end("Invalid state");
         return;
       }
-      if (!code || returnedState !== state) {
-        res.writeHead(400).end("Invalid code or state");
-        server.close();
-        reject(new Error("Invalid code or state"));
+      if (processing) {
+        res.writeHead(409).end("Authorization is already being processed");
         return;
       }
+      processing = true;
       try {
-        const token = await exchangeCode({
-          clientId,
-          clientSecret,
-          code,
-          codeVerifier,
-          redirectUri,
+        const code = url.searchParams.get("code");
+        if (!code || url.searchParams.has("error"))
+          throw new BootstrapInstruction("Google authorization was denied. Run bootstrap again.");
+        const response = await fetch("https://oauth2.googleapis.com/token", {
+          method: "POST",
+          redirect: "error",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            client_id: clientId,
+            client_secret: clientSecret,
+            grant_type: "authorization_code",
+            redirect_uri: redirectUri,
+            code,
+            code_verifier: verifier,
+          }),
         });
-        res
-          .writeHead(200, { "Content-Type": "text/html" })
-          .end(
-            "<html><body><h1>Fitbit authorization complete</h1><p>You may close this tab and return to your terminal.</p></body></html>",
+        if (!response.ok)
+          throw new BootstrapInstruction(`Token exchange failed (HTTP ${response.status}).`);
+        const token = (await response.json()) as {
+          access_token?: string;
+          refresh_token?: string;
+          scope?: string;
+        };
+        if (!token.access_token || !token.refresh_token)
+          throw new BootstrapInstruction(
+            "Google did not return offline credentials. Revoke the previous consent and authorize again.",
           );
+        const granted = new Set((token.scope ?? "").split(" "));
+        const missing = SCOPES.filter((scope) => !granted.has(scope));
+        for (const scope of missing) console.warn(`Missing consent scope: ${scope}`);
+        if (missing.length)
+          throw new BootstrapInstruction(
+            "Partial consent: authorize all four read-only scopes before continuing.",
+          );
+        const identity = await fetch("https://health.googleapis.com/v4/users/me/identity", {
+          redirect: "error",
+          headers: { Authorization: `Bearer ${token.access_token}` },
+        });
+        if (!identity.ok) {
+          // Do not print the identity, upstream message, or body.
+          const body = (await identity.json().catch(() => null)) as {
+            error?: { details?: Array<{ reason?: string }> };
+          } | null;
+          if (body?.error?.details?.some((detail) => detail.reason === "ACCOUNT_NOT_LINKED")) {
+            throw new BootstrapInstruction(
+              "ACCOUNT_NOT_LINKED: Open the Google Health mobile app, link or migrate your Fitbit account to this Google account, then run bootstrap again.",
+            );
+          }
+          throw new BootstrapInstruction(
+            `Google Health identity check failed (HTTP ${identity.status}).`,
+          );
+        }
+        const directory = mkdtempSync(join(tmpdir(), "google-health-oauth-"));
+        const path = join(directory, "refresh-token");
+        writeFileSync(path, token.refresh_token, { mode: 0o600, flag: "wx" });
+        console.log("Google Health authorization succeeded. No tokens are printed.");
+        console.log("Store the refresh token using stdin, then remove the temporary file:");
+        console.log(
+          `cf workers secrets update GOOGLE_HEALTH_REFRESH_TOKEN --worker fitbit-vital-monitor --type secret_text < '${path}'`,
+        );
+        console.log(`rm -- '${path}'`);
+        console.log(
+          "Store GOOGLE_HEALTH_CLIENT_ID and GOOGLE_HEALTH_CLIENT_SECRET with the same cf command (stdin). Do not put secrets in shell arguments.",
+        );
+        console.log(
+          "Keep the consent screen In production (unverified for personal use); Testing refresh tokens expire after 7 days.",
+        );
+        res
+          .writeHead(200, { "Content-Type": "text/plain" })
+          .end("Google Health authorization complete. Return to your terminal.");
         server.close();
-        printInstructions(token);
         resolve();
-      } catch (err) {
-        res.writeHead(500).end(String(err));
+      } catch (error) {
+        res.writeHead(400).end("Authorization failed. See the terminal for instructions.");
         server.close();
-        reject(err);
+        reject(error);
       }
     });
+    server.on("error", reject);
     server.listen(port, "127.0.0.1", () => {
-      console.log(`Waiting for callback on ${redirectUri} ...`);
+      console.log(`Authorize Google Health in your browser:\n${authUrl}`);
+      const opener =
+        platform() === "darwin" ? "open" : platform() === "win32" ? "start" : "xdg-open";
+      const child = spawn(opener, [authUrl.toString()], { detached: true, stdio: "ignore" });
+      child.on("error", () => {
+        /* The URL is printed for manual opening. */
+      });
+      child.unref();
     });
   });
 }
-
-type TokenResponse = {
-  access_token: string;
-  refresh_token: string;
-  expires_in: number;
-  scope: string;
-  user_id: string;
-  token_type: string;
-};
-
-async function exchangeCode(args: {
-  clientId: string;
-  clientSecret: string;
-  code: string;
-  codeVerifier: string;
-  redirectUri: string;
-}): Promise<TokenResponse> {
-  const body = new URLSearchParams({
-    client_id: args.clientId,
-    grant_type: "authorization_code",
-    redirect_uri: args.redirectUri,
-    code: args.code,
-    code_verifier: args.codeVerifier,
-  });
-  const response = await fetch("https://api.fitbit.com/oauth2/token", {
-    method: "POST",
-    headers: {
-      Authorization: `Basic ${Buffer.from(`${args.clientId}:${args.clientSecret}`).toString("base64")}`,
-      "Content-Type": "application/x-www-form-urlencoded",
-      Accept: "application/json",
-    },
-    body,
-  });
-  const text = await response.text();
-  if (!response.ok) {
-    throw new Error(`Token exchange failed (${response.status}): ${text}`);
-  }
-  return JSON.parse(text) as TokenResponse;
-}
-
-function printInstructions(token: TokenResponse): void {
-  console.log("\n=== Fitbit authorization succeeded ===");
-  console.log(`fitbit_user_id: ${token.user_id}`);
-  console.log(`scopes: ${token.scope}`);
-  console.log(`access_token expires in: ${token.expires_in}s (will be refreshed by the Worker)\n`);
-  console.log("Next steps:");
-  console.log("  1. Store the refresh_token as a Cloudflare secret:");
-  console.log(`     echo "${token.refresh_token}" | wrangler secret put FITBIT_REFRESH_TOKEN_SEED`);
-  console.log("  2. Store the OAuth app credentials as secrets (once per app):");
-  console.log("     wrangler secret put FITBIT_CLIENT_ID");
-  console.log("     wrangler secret put FITBIT_CLIENT_SECRET");
-  console.log(
-    "  3. Register a Subscriber in the Fitbit Developer portal, then store its verify code:",
+main().catch((error: unknown) => {
+  // Unexpected parser/network errors may embed response data. Only print our own instructions.
+  console.error(
+    error instanceof BootstrapInstruction
+      ? error.message
+      : "Authorization failed. Check the network and client configuration, then run bootstrap again.",
   );
-  console.log("     wrangler secret put FITBIT_SUBSCRIBER_VERIFY");
-  console.log("  4. Run `wrangler deploy`.");
-  console.log("  5. Register the webhook subscriptions against your deployed worker:");
-  console.log(
-    `     FITBIT_ACCESS_TOKEN=${token.access_token} FITBIT_SUBSCRIBER_ID=<subscriber-id> pnpm subscribe\n`,
-  );
-  console.log("For local dev with `wrangler dev`, put the same values in apps/worker/.dev.vars:");
-  console.log(`     FITBIT_CLIENT_ID=${process.env.FITBIT_CLIENT_ID}`);
-  console.log("     FITBIT_CLIENT_SECRET=<your client secret>");
-  console.log(`     FITBIT_REFRESH_TOKEN_SEED=${token.refresh_token}`);
-  console.log("     FITBIT_SUBSCRIBER_VERIFY=<verify code from Fitbit Developer portal>");
-}
-
-function base64UrlEncode(buf: Buffer): string {
-  return buf.toString("base64").replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
-}
-
-function openInBrowser(url: string): void {
-  const opener = platform() === "darwin" ? "open" : platform() === "win32" ? "start" : "xdg-open";
-  try {
-    spawn(opener, [url], { detached: true, stdio: "ignore" }).unref();
-  } catch {
-    // User will need to open manually; the URL is already printed.
-  }
-}
-
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
+  process.exitCode = 1;
 });

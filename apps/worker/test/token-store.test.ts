@@ -1,216 +1,133 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getToken } from "../src/db/tokens";
-import { TokenStore } from "../src/token-store";
-import type { Env } from "../src/types";
+import { getCollectorStatus } from "../src/db/collector-status";
+import { credentialFingerprint } from "../src/google-health/oauth";
+import { type StoredGoogleToken, TokenStore } from "../src/token-store";
 import { createFakeCtx } from "./helpers/fake-do-ctx";
 import { createFakeEnv } from "./helpers/fake-env";
 
-function makeTokenResponse(
-  overrides: Partial<{ access_token: string; refresh_token: string; expires_in: number }> = {},
-) {
+function response(overrides = {}) {
   return {
-    access_token: overrides.access_token ?? "NEW_ACCESS",
-    refresh_token: overrides.refresh_token ?? "NEW_REFRESH",
-    expires_in: overrides.expires_in ?? 28800,
-    scope: "activity heartrate",
+    access_token: "NEW_ACCESS",
+    expires_in: 3600,
+    scope: "test.readonly",
     token_type: "Bearer",
-    user_id: "USER_ID",
+    ...overrides,
   };
 }
-
-function stubTokenFetch(body: unknown) {
-  const spy = vi.fn(async () => new Response(JSON.stringify(body), { status: 200 }));
+function stubFetch(body: unknown, status = 200) {
+  const spy = vi.fn(async () => new Response(JSON.stringify(body), { status }));
   vi.stubGlobal("fetch", spy);
   return spy;
 }
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
-afterEach(() => vi.restoreAllMocks());
-
-describe("TokenStore.getValidToken", () => {
-  it("uses the seed when D1 is empty and persists the refreshed token", async () => {
+describe("Google TokenStore", () => {
+  it("stores only metadata in D1, deletes the legacy DO key, and preserves the secret when refresh_token is absent", async () => {
     const env = createFakeEnv();
-    const spy = stubTokenFetch(makeTokenResponse());
-    const store = new TokenStore(createFakeCtx() as DurableObjectState, env as Env);
-
-    const token = await store.getValidToken();
-    expect(token).toBe("NEW_ACCESS");
-    expect(spy).toHaveBeenCalledTimes(1);
-
-    const stored = await getToken(env.DB);
-    expect(stored?.accessToken).toBe("NEW_ACCESS");
-    expect(stored?.refreshToken).toBe("NEW_REFRESH");
-  });
-
-  it("returns the stored access token without refreshing when far from expiry", async () => {
-    const env = createFakeEnv();
-    // seed a valid token directly into D1
-    await env.DB.prepare(
-      `INSERT INTO auth_tokens (id, access_token, refresh_token, expires_at, scope, fitbit_user_id, updated_at)
-         VALUES (1, ?, ?, ?, ?, ?, ?)`,
-    )
-      .bind(
-        "STORED_ACCESS",
-        "STORED_REFRESH",
-        new Date(Date.now() + 6 * 3600 * 1000).toISOString(),
-        "activity",
-        "USER_ID",
-        new Date().toISOString(),
-      )
-      .run();
-    const spy = stubTokenFetch(makeTokenResponse());
-    const store = new TokenStore(createFakeCtx() as DurableObjectState, env as Env);
-
-    const token = await store.getValidToken();
-    expect(token).toBe("STORED_ACCESS");
-    expect(spy).not.toHaveBeenCalled();
-  });
-
-  it("refreshes when within the 30 minute window", async () => {
-    const env = createFakeEnv();
-    await env.DB.prepare(
-      `INSERT INTO auth_tokens (id, access_token, refresh_token, expires_at, scope, fitbit_user_id, updated_at)
-         VALUES (1, ?, ?, ?, ?, ?, ?)`,
-    )
-      .bind(
-        "ABOUT_TO_EXPIRE",
-        "CURRENT_REFRESH",
-        new Date(Date.now() + 5 * 60 * 1000).toISOString(),
-        "activity",
-        "USER_ID",
-        new Date().toISOString(),
-      )
-      .run();
-    const fetchSpy = stubTokenFetch(
-      makeTokenResponse({ access_token: "REFRESHED", refresh_token: "NEXT" }),
-    );
-    const store = new TokenStore(createFakeCtx() as DurableObjectState, env as Env);
-
-    const token = await store.getValidToken();
-    expect(token).toBe("REFRESHED");
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    const call = fetchSpy.mock.calls[0];
-    const init = (call as unknown as [unknown, RequestInit])[1];
-    const body = init.body as URLSearchParams;
-    expect(body.get("refresh_token")).toBe("CURRENT_REFRESH");
-
-    const stored = await getToken(env.DB);
-    expect(stored?.accessToken).toBe("REFRESHED");
-    expect(stored?.refreshToken).toBe("NEXT");
-  });
-
-  it("throws when neither D1 nor the seed have a refresh token", async () => {
-    const env = { ...createFakeEnv(), FITBIT_REFRESH_TOKEN_SEED: "" } as unknown as Env;
-    const store = new TokenStore(createFakeCtx() as DurableObjectState, env);
-    await expect(store.getValidToken()).rejects.toThrow(/refresh_token/);
-  });
-
-  it("falls back to the seed when the stored refresh_token is rejected with 401", async () => {
-    const env = createFakeEnv();
-    await env.DB.prepare(
-      `INSERT INTO auth_tokens (id, access_token, refresh_token, expires_at, scope, fitbit_user_id, updated_at)
-         VALUES (1, ?, ?, ?, ?, ?, ?)`,
-    )
-      .bind(
-        "EXPIRED_ACCESS",
-        "STALE_REFRESH",
-        new Date(Date.now() - 60 * 1000).toISOString(),
-        "activity",
-        "USER_ID",
-        new Date().toISOString(),
-      )
-      .run();
-    const fetchSpy = vi.fn(async (_url: unknown, init?: RequestInit) => {
-      const body = init?.body as URLSearchParams;
-      if (body.get("refresh_token") === "STALE_REFRESH") {
-        return new Response('{"errors":[{"errorType":"invalid_grant"}]}', { status: 401 });
-      }
-      return new Response(JSON.stringify(makeTokenResponse({ access_token: "FROM_SEED" })), {
-        status: 200,
-      });
-    });
-    vi.stubGlobal("fetch", fetchSpy);
-    const store = new TokenStore(createFakeCtx() as DurableObjectState, env as Env);
-
-    const token = await store.getValidToken();
-    expect(token).toBe("FROM_SEED");
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
-    const secondCall = fetchSpy.mock.calls[1] as unknown as [unknown, RequestInit];
-    expect((secondCall[1].body as URLSearchParams).get("refresh_token")).toBe("seed-refresh-token");
-  });
-
-  it("does not retry with the seed when the stored token already is the seed", async () => {
-    const env = createFakeEnv();
-    await env.DB.prepare(
-      `INSERT INTO auth_tokens (id, access_token, refresh_token, expires_at, scope, fitbit_user_id, updated_at)
-         VALUES (1, ?, ?, ?, ?, ?, ?)`,
-    )
-      .bind(
-        "EXPIRED_ACCESS",
-        "seed-refresh-token",
-        new Date(Date.now() - 60 * 1000).toISOString(),
-        "activity",
-        "USER_ID",
-        new Date().toISOString(),
-      )
-      .run();
-    const fetchSpy = vi.fn(
-      async () =>
-        new Response('{"errors":[{"errorType":"invalid_grant"}]}', {
-          status: 401,
-        }),
-    );
-    vi.stubGlobal("fetch", fetchSpy);
-    const store = new TokenStore(createFakeCtx() as DurableObjectState, env as Env);
-
-    await expect(store.getValidToken()).rejects.toThrow(/401/);
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps the refreshed token usable even if the D1 mirror write fails", async () => {
-    const env = createFakeEnv();
-    const originalPrepare = env.DB.prepare.bind(env.DB);
-    type PrepareFn = typeof env.DB.prepare;
-    (env.DB as unknown as { prepare: PrepareFn }).prepare = ((sql: string) => {
-      if (sql.trim().startsWith("INSERT INTO auth_tokens")) {
-        return {
-          bind: () => ({
-            run: async () => {
-              throw new Error("D1 unavailable");
-            },
-          }),
-        } as unknown as ReturnType<PrepareFn>;
-      }
-      return originalPrepare(sql);
-    }) as PrepareFn;
-
-    stubTokenFetch(makeTokenResponse({ access_token: "PERSISTED_IN_DO", refresh_token: "RT2" }));
     const ctx = createFakeCtx();
-    const store = new TokenStore(ctx as DurableObjectState, env as Env);
-
-    const token = await store.getValidToken();
-    expect(token).toBe("PERSISTED_IN_DO");
-
-    const stored = (await ctx.storage.get("token")) as {
-      accessToken: string;
-      refreshToken: string;
-    };
-    expect(stored.accessToken).toBe("PERSISTED_IN_DO");
-    expect(stored.refreshToken).toBe("RT2");
-  });
-
-  it("prefers DO storage over D1 on subsequent calls", async () => {
-    const env = createFakeEnv();
-    stubTokenFetch(makeTokenResponse({ access_token: "FIRST", refresh_token: "RT2" }));
-    const ctx = createFakeCtx();
-    const store = new TokenStore(ctx as DurableObjectState, env as Env);
-
+    await ctx.storage.put("token", { refreshToken: "DEAD_FITBIT" });
+    const fetch = stubFetch(response());
+    const store = new TokenStore(ctx as DurableObjectState, env);
+    expect(await store.getValidToken()).toBe("NEW_ACCESS");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(await ctx.storage.get("token")).toBeUndefined();
+    expect(await env.DB.prepare("SELECT * FROM auth_tokens").first()).toBeNull();
+    const metadata = await env.DB.prepare("SELECT * FROM oauth_state").first();
+    expect(JSON.stringify(metadata)).not.toContain("NEW_ACCESS");
+    expect(JSON.stringify(metadata)).not.toContain("google-refresh-token");
+    expect((await getCollectorStatus(env.DB, "oauth"))?.state).toBe("ok");
+    await store.invalidateAccessToken();
     await store.getValidToken();
+    const body = (fetch.mock.calls[1] as unknown as [string, RequestInit])[1]
+      .body as URLSearchParams;
+    expect(body.get("refresh_token")).toBe("google-refresh-token");
+  });
 
-    // Tamper with the D1 mirror: if the code still read from D1 it would
-    // surface this value. DO storage must take precedence.
-    await env.DB.prepare("UPDATE auth_tokens SET access_token = 'D1_TAMPERED' WHERE id = 1").run();
+  it("refreshes five minutes before expiry and uses optional rotated refresh tokens", async () => {
+    const env = createFakeEnv();
+    const ctx = createFakeCtx();
+    const fetch = stubFetch(response({ refresh_token: "ROTATED" }));
+    const store = new TokenStore(ctx as DurableObjectState, env);
+    await store.getValidToken();
+    await store.getValidToken();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const token = await ctx.storage.get<StoredGoogleToken>("google-health-token");
+    await ctx.storage.put("google-health-token", {
+      ...token,
+      expiresAt: new Date(Date.now() + 299000).toISOString(),
+    });
+    await store.getValidToken();
+    const body = (fetch.mock.calls[1] as unknown as [string, RequestInit])[1]
+      .body as URLSearchParams;
+    expect(body.get("refresh_token")).toBe("ROTATED");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
 
-    const token = await store.getValidToken();
-    expect(token).toBe("FIRST");
+  it("performs a single refresh under concurrent calls", async () => {
+    const env = createFakeEnv();
+    const fetch = stubFetch(response());
+    const store = new TokenStore(createFakeCtx() as DurableObjectState, env);
+    expect(
+      await Promise.all([store.getValidToken(), store.getValidToken(), store.getValidToken()]),
+    ).toEqual(["NEW_ACCESS", "NEW_ACCESS", "NEW_ACCESS"]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("gates invalid_grant across calls without seed fallback until fingerprint changes", async () => {
+    const env = createFakeEnv();
+    const ctx = createFakeCtx();
+    const fetch = stubFetch({ error: "invalid_grant", error_description: "PRIVATE_BODY" }, 400);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const store = new TokenStore(ctx as DurableObjectState, env);
+    await expect(store.getValidToken()).rejects.toMatchObject({
+      kind: "auth",
+      reason: "invalid_grant",
+    });
+    await expect(store.getValidToken()).rejects.toMatchObject({ kind: "auth" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect((await getCollectorStatus(env.DB, "oauth"))?.state).toBe("auth_required");
+    fetch.mockImplementation(async () => new Response(JSON.stringify(response())));
+    const changed = new TokenStore(ctx as DurableObjectState, {
+      ...env,
+      GOOGLE_HEALTH_REFRESH_TOKEN: "new-consent",
+    });
+    expect(await changed.getValidToken()).toBe("NEW_ACCESS");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("missing secrets become auth_required with no network call", async () => {
+    const fetch = stubFetch(response());
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const env = createFakeEnv({ GOOGLE_HEALTH_REFRESH_TOKEN: "" });
+    const store = new TokenStore(createFakeCtx() as DurableObjectState, env);
+    await expect(store.getValidToken()).rejects.toMatchObject({ reason: "MISSING_CREDENTIALS" });
+    expect(fetch).not.toHaveBeenCalled();
+    expect((await getCollectorStatus(env.DB, "oauth"))?.state).toBe("auth_required");
+  });
+
+  it("keeps a rotated token in DO even when D1 metadata write fails", async () => {
+    const env = createFakeEnv();
+    const ctx = createFakeCtx();
+    const prepare = env.DB.prepare.bind(env.DB);
+    vi.spyOn(env.DB, "prepare").mockImplementation((sql) => {
+      if (sql.startsWith("INSERT INTO oauth_state")) throw new Error("PRIVATE_D1_ERROR");
+      return prepare(sql);
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const fetch = stubFetch(response({ refresh_token: "ROTATED" }));
+    const store = new TokenStore(ctx as DurableObjectState, env);
+    await expect(store.getValidToken()).rejects.toMatchObject({ reason: "INTERNAL_ERROR" });
+    expect((await ctx.storage.get<StoredGoogleToken>("google-health-token"))?.refreshToken).toBe(
+      "ROTATED",
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("fingerprints credentials without exposing them", async () => {
+    expect(await credentialFingerprint("a", "b")).toMatch(/^[0-9a-f]{16}$/);
+    expect(await credentialFingerprint("a", "b")).not.toBe(await credentialFingerprint("a", "c"));
   });
 });
