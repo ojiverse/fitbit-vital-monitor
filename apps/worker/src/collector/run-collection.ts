@@ -28,7 +28,15 @@ export async function runCollection(env: Env, steps: CollectionStep[]): Promise<
   )
     return;
   // TokenStore owns OAuth status writes, including refresh failures and back-off.
-  const token = await getAccessToken(env);
+  let token: string;
+  try {
+    token = await getAccessToken(env);
+  } catch (error) {
+    // Read the persisted result because RPC does not preserve custom Error properties.
+    const oauth = await getCollectorStatus(env.DB, "oauth");
+    if (oauth?.state === "auth_required" && oauth.error_reason === "MISSING_CREDENTIALS") return;
+    throw error;
+  }
   let attempted = 0;
   let failed = 0;
   for (const step of steps) {
