@@ -8,12 +8,13 @@
 // script is hard-wired to that endpoint; extend `ENDPOINTS` to add others.
 
 import { type SpawnSyncReturns, spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const WORKER_DIR = resolve(new URL(".", import.meta.url).pathname, "../apps/worker");
-const D1_BINDING = "fitbit_vital_monitor";
+// cf resource commands take an explicit ID, not a binding name from project configuration.
+const D1_DATABASE_ID = "da06585e-d2c6-42ee-b2cc-4e2f125be900";
 
 type Metric = "heart_rate";
 type EndpointSpec = {
@@ -43,6 +44,9 @@ type Args = {
 
 function main(): void {
   const args = parseArgs(process.argv.slice(2));
+  if (!process.env.CLOUDFLARE_ACCOUNT_ID) {
+    fail("CLOUDFLARE_ACCOUNT_ID is required for remote D1 access (including dry-run token reads)");
+  }
   const accessToken = readAccessToken();
   const samples = fetchSamples(args, accessToken);
   const filtered = samples.filter((s) => s.time >= args.fromLocal && s.time <= args.toLocal);
@@ -64,14 +68,18 @@ function main(): void {
     return;
   }
   const tmpDir = mkdtempSync(join(tmpdir(), "fb-backfill-"));
-  const sqlPath = join(tmpDir, "backfill.sql");
-  writeFileSync(sqlPath, sql, "utf8");
-  console.error(`[backfill] applying via wrangler d1 execute --file=${sqlPath}`);
-  const res = runWrangler(["d1", "execute", D1_BINDING, "--remote", `--file=${sqlPath}`], {
-    inheritStdio: true,
-  });
-  if (res.status !== 0) {
-    throw new Error(`wrangler d1 execute failed (exit ${res.status})`);
+  const batchPath = join(tmpDir, "backfill.json");
+  try {
+    writeFileSync(batchPath, JSON.stringify([{ sql }]), { mode: 0o600 });
+    console.error("[backfill] applying via cf d1 raw --batch");
+    const res = runCf(["d1", "raw", D1_DATABASE_ID, "--batch", `@${batchPath}`], {
+      inheritStdio: true,
+    });
+    if (res.status !== 0) {
+      throw new Error(`cf d1 raw failed (exit ${res.status})`);
+    }
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
   }
 }
 
@@ -117,33 +125,40 @@ function normalizeTime(raw: string): string {
 }
 
 function readAccessToken(): string {
-  const res = runWrangler(
+  const res = runCf(
     [
       "d1",
-      "execute",
-      D1_BINDING,
-      "--remote",
-      "--json",
-      "--command",
+      "raw",
+      D1_DATABASE_ID,
+      "--sql",
       "SELECT access_token, expires_at FROM auth_tokens LIMIT 1;",
     ],
     { inheritStdio: false },
   );
   if (res.status !== 0) {
-    throw new Error(`wrangler d1 execute (token read) failed: ${res.stderr.toString()}`);
+    throw new Error(`cf d1 raw (token read) failed: ${res.stderr.toString()}`);
   }
   const parsed = JSON.parse(res.stdout.toString()) as Array<{
-    results?: Array<{ access_token: string; expires_at: string }>;
+    success: boolean;
+    results?: { columns: string[]; rows: unknown[][] };
   }>;
-  const row = parsed[0]?.results?.[0];
+  const result = parsed[0];
+  if (!result?.success) throw new Error("cf d1 raw (token read) returned an unsuccessful result");
+  const row = result.results?.rows[0];
   if (!row) throw new Error("no row in auth_tokens");
-  const remainingMs = Date.parse(row.expires_at) - Date.now();
+  const columns = result.results?.columns ?? [];
+  const accessToken = row[columns.indexOf("access_token")];
+  const expiresAt = row[columns.indexOf("expires_at")];
+  if (typeof accessToken !== "string" || typeof expiresAt !== "string") {
+    throw new Error("cf d1 raw (token read) returned invalid token columns");
+  }
+  const remainingMs = Date.parse(expiresAt) - Date.now();
   if (remainingMs < 60_000) {
     throw new Error(
       `access_token expires in ${Math.round(remainingMs / 1000)}s; wait for the next /15min cron to rotate it then re-run`,
     );
   }
-  return row.access_token;
+  return accessToken;
 }
 
 function fetchSamples(args: Args, token: string): ReadonlyArray<{ time: string; value: number }> {
@@ -207,11 +222,11 @@ function localTimeToUtcIso(date: string, time: string, tz: string): string {
   return new Date(baselineMs - offsetMs).toISOString().replace(/\.\d{3}Z$/, ".000Z");
 }
 
-function runWrangler(
+function runCf(
   args: ReadonlyArray<string>,
   opts: { readonly inheritStdio: boolean },
 ): SpawnSyncReturns<Buffer> {
-  return spawnSync("pnpm", ["exec", "wrangler", ...args], {
+  return spawnSync("pnpm", ["exec", "cf", ...args], {
     cwd: WORKER_DIR,
     stdio: opts.inheritStdio ? "inherit" : ["ignore", "pipe", "pipe"],
   });

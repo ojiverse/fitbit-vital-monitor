@@ -5,29 +5,31 @@
   "type": "module",
   "main": "src/index.ts",
   "scripts": {
-    "dev": "wrangler dev --test-scheduled",
-    "deploy": "wrangler deploy",
+    "dev": "cf dev",
+    "build": "cf build",
+    "deploy": "cf deploy",
     "typecheck": "tsc --noEmit && tsc --noEmit -p test-workers/tsconfig.json",
     "test": "pnpm test:unit && pnpm test:workers",
     "test:unit": "vitest run -c vitest.config.ts",
     "test:workers": "vitest run -c vitest.workers.config.ts",
-    "d1:create": "wrangler d1 create fitbit_vital_monitor",
-    "d1:migrate:local": "wrangler d1 migrations apply fitbit_vital_monitor --local",
-    "d1:migrate:remote": "wrangler d1 migrations apply fitbit_vital_monitor --remote",
-    "r2:create": "wrangler r2 bucket create fitbit-vital-monitor-archive",
-    "secret:put": "wrangler secret put"
+    "d1:create": "cf d1 create --name fitbit_vital_monitor",
+    "d1:migrate:local": "cf d1 migrations apply da06585e-d2c6-42ee-b2cc-4e2f125be900 --dir ../../migrations --local --persist-to .cloudflare/state",
+    "d1:migrate:remote": "cf d1 migrations apply da06585e-d2c6-42ee-b2cc-4e2f125be900 --dir ../../migrations",
+    "r2:create": "cf r2 buckets create --name fitbit-vital-monitor-archive",
+    "secret:put": "cf workers secrets update --worker fitbit-vital-monitor --type secret_text"
   },
   "dependencies": {
     "hono": "4.6.14",
     "zod": "3.24.1"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "0.5.41",
+    "@cloudflare/vitest-plugin": "1.10.3",
     "@cloudflare/workers-types": "4.20241230.0",
     "@types/better-sqlite3": "7.6.12",
-    "better-sqlite3": "11.7.0",
+    "better-sqlite3": "12.6.2",
+    "cf": "1.0.0-rc.7",
     "typescript": "5.7.2",
-    "vitest": "2.1.8",
-    "wrangler": "3.99.0"
+    "vitest": "4.1.0",
+    "wrangler": "4.171.0"
   }
 }

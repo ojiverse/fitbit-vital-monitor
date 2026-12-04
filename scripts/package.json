@@ -8,7 +8,7 @@
     "subscribe": "tsx subscribe.ts",
     "backfill:intraday": "tsx backfill-intraday.ts",
     "typecheck": "tsc --noEmit",
-    "test": "echo \"(no tests for scripts)\" && exit 0"
+    "test": "tsx --test backfill-intraday.test.ts"
   },
   "devDependencies": {
     "@types/node": "22.10.2",
