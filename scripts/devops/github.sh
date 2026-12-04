@@ -89,8 +89,7 @@ gh api -X PUT "repos/$REPO/actions/permissions/selected-actions" --input - >/dev
   "verified_allowed": false,
   "patterns_allowed": [
     "pnpm/action-setup@*",
-    "flatt-security/setup-takumi-guard-npm@*",
-    "cloudflare/wrangler-action@*"
+    "flatt-security/setup-takumi-guard-npm@*"
   ]
 }
 JSON
