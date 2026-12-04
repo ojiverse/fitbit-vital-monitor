@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as backfill from "../src/cron/backfill";
 import { runHighFrequency } from "../src/cron/high-frequency";
 import { runHourly } from "../src/cron/hourly";
 import worker from "../src/index";
@@ -25,6 +26,7 @@ function mock(body: unknown) {
 describe("Google Health collection", () => {
   it("re-polls minute-normalized HR and activity idempotently across the Tokyo boundary", async () => {
     const env = createFakeEnv();
+    vi.spyOn(backfill, "oldestMissingDate").mockResolvedValue(null);
     const fetch = vi.fn(async (url: string, init: RequestInit) => {
       if (url.includes("heart-rate")) {
         expect(JSON.parse(init.body as string).range.startTime).toBe("2026-12-03T15:00:00.000Z");
@@ -181,22 +183,22 @@ describe("Google Health collection", () => {
       } as ExecutionContext);
       await pending;
       expect(fetch).toHaveBeenCalledTimes(
-        cron === "*/15 * * * *" ? 6 : cron === "0 * * * *" ? 21 : 0,
+        cron === "*/15 * * * *" ? 22 : cron === "0 * * * *" ? 21 : 0,
       );
     },
   );
   it("isolates a permanent source failure, skips it on later ticks, and polls other sources", async () => {
     const env = createFakeEnv();
     const fetch = vi.fn(async (url: string) =>
-      url.includes("heart-rate")
+      url.includes("/heart-rate/")
         ? new Response("{}", { status: 410 })
         : new Response(JSON.stringify({ rollupDataPoints: [] })),
     );
     vi.stubGlobal("fetch", fetch);
     await runHighFrequency(env);
     await runHighFrequency(env);
-    expect(fetch.mock.calls.filter(([url]) => url.includes("heart-rate"))).toHaveLength(1);
-    expect(fetch).toHaveBeenCalledTimes(11);
+    expect(fetch.mock.calls.filter(([url]) => url.includes("/heart-rate/"))).toHaveLength(1);
+    expect(fetch).toHaveBeenCalledTimes(41);
   });
   it("reports total outages, then skips gated sources without throwing", async () => {
     const env = createFakeEnv();
@@ -204,7 +206,7 @@ describe("Google Health collection", () => {
     vi.stubGlobal("fetch", fetch);
     await expect(runHighFrequency(env)).rejects.toThrow("All attempted sources failed");
     await expect(runHighFrequency(env)).resolves.toBeUndefined();
-    expect(fetch).toHaveBeenCalledTimes(6);
+    expect(fetch).toHaveBeenCalledTimes(16);
   });
   it("stops the run after a 401 without a same-run refresh or second data request", async () => {
     const env = createFakeEnv();

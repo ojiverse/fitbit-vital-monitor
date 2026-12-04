@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runArchive } from "../src/cron/archive";
+import { mergeArchive, runArchive } from "../src/cron/archive";
 import { insertIntradaySamples, selectIntradayByDate } from "../src/db/vitals";
 import { createFakeEnv } from "./helpers/fake-env";
 
@@ -14,6 +14,68 @@ afterEach(() => {
 });
 
 describe("runArchive", () => {
+  it("rejects a concurrent stale merge instead of losing a writer's samples", async () => {
+    const env = createFakeEnv();
+    const sample = {
+      timestamp: "2024-06-05T09:00:00.000Z",
+      metricType: "heart_rate" as const,
+      value: 50,
+    };
+    const second = { ...sample, timestamp: "2024-06-05T10:00:00.000Z" };
+    const results = await Promise.allSettled([
+      mergeArchive(env.ARCHIVE, [sample]),
+      mergeArchive(env.ARCHIVE, [second]),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    await mergeArchive(env.ARCHIVE, [sample, second]);
+    expect(env.ARCHIVE.store.get("archive/2024-06-05.jsonl")?.body.trim().split("\n")).toHaveLength(
+      2,
+    );
+  });
+  it("replaying overlapping samples twice preserves line count and existing values", async () => {
+    const env = createFakeEnv();
+    const sample = {
+      timestamp: "2024-06-05T09:00:00.000Z",
+      metricType: "heart_rate" as const,
+      value: 50,
+    };
+    await mergeArchive(env.ARCHIVE, [sample]);
+    await mergeArchive(env.ARCHIVE, [{ ...sample, value: 99 }, sample]);
+    const body = env.ARCHIVE.store.get("archive/2024-06-05.jsonl")?.body;
+    await mergeArchive(env.ARCHIVE, [sample]);
+    expect(env.ARCHIVE.store.get("archive/2024-06-05.jsonl")?.body).toBe(body);
+    expect(body?.trim().split("\n")).toHaveLength(1);
+    expect(JSON.parse(body ?? "").value).toBe(50);
+  });
+
+  it("processes at most three UTC days and leaves the backlog in D1", async () => {
+    const env = createFakeEnv();
+    await insertIntradaySamples(
+      env.DB,
+      ["01", "02", "03", "04"].map((day) => ({
+        timestamp: `2024-06-${day}T10:00:00.000Z`,
+        metricType: "heart_rate",
+        value: 60,
+      })),
+    );
+    await runArchive(env);
+    expect(env.ARCHIVE.store.size).toBe(3);
+    expect(await env.DB.prepare("SELECT timestamp FROM vitals").all()).toMatchObject({
+      results: [{ timestamp: "2024-06-04T10:00:00.000Z" }],
+    });
+    await runArchive(env);
+    expect(env.ARCHIVE.store.size).toBe(4);
+  });
+
+  it("does not delete D1 samples when the archive write fails", async () => {
+    const env = createFakeEnv();
+    await insertIntradaySamples(env.DB, [
+      { timestamp: "2024-06-01T10:00:00.000Z", metricType: "heart_rate", value: 60 },
+    ]);
+    vi.spyOn(env.ARCHIVE, "put").mockRejectedValue(new Error("R2 unavailable"));
+    await expect(runArchive(env)).rejects.toThrow("R2 unavailable");
+    expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM vitals").first()).toEqual({ n: 1 });
+  });
   it("is a no-op when nothing is older than the 7 day retention window", async () => {
     const env = createFakeEnv();
     await insertIntradaySamples(env.DB, [
@@ -62,7 +124,7 @@ describe("runArchive", () => {
     expect(remaining.map((r) => r.value)).toEqual([70]);
   });
 
-  it("appends to an existing archive object without losing previous content", async () => {
+  it("merges an existing archive object without losing previous content", async () => {
     const env = createFakeEnv();
     await env.ARCHIVE.put(
       "archive/2024-06-05.jsonl",
