@@ -11,8 +11,9 @@ A single-tenant, self-hosted Fitbit-device vitals monitor using **Google Health 
 - Existing `fitbit_` metric names retained for compatibility. See [metric definitions](docs/metrics.md) for upstream cutover differences.
 
 ```text
-Google Health API ← Cron collector → D1 → JSON / Prometheus / GUI
-Google OAuth      ← TokenStore DO       ↘ R2 intraday archive
+Google Health API ← collector Worker → D1 → web Worker → JSON / Prometheus / GUI
+Google OAuth      ← TokenStore DO        ↘ R2 intraday archive
+HTTP → collector Worker ── WEB binding ──→ web Worker (until domain cutover)
 ```
 
 See [design](docs/DESIGN.md), [infrastructure](docs/architecture.md), and [Google Health mapping](docs/google-health-api.md).
@@ -41,7 +42,7 @@ pnpm --filter @fitbit-vital-monitor/worker exec cf d1 create --name fitbit_vital
 pnpm --filter @fitbit-vital-monitor/worker exec cf r2 buckets create --name fitbit-vital-monitor-archive
 ```
 
-Set the returned D1 ID and resource names in `apps/worker/cloudflare.config.ts` and the D1 migration scripts/workflow if hosting your own copy. **For an existing deployment, reuse the existing D1, R2 and TokenStore; do not create replacements.** Resource commands require an explicit account ID if your login sees multiple accounts.
+Set the returned D1 ID in both `apps/worker/cloudflare.config.ts` and `apps/web/cloudflare.config.ts`, and update resource names and D1 migration scripts/workflow if hosting your own copy. **For an existing deployment, reuse the existing D1, R2 and TokenStore; do not create replacements.** Resource commands require an explicit account ID if your login sees multiple accounts.
 
 ### 2. Run local OAuth consent
 
@@ -73,13 +74,24 @@ Migration 0003 purges dead Fitbit tokens, creates OAuth metadata and source-stat
 
 ```sh
 pnpm build:gui
+pnpm --filter @fitbit-vital-monitor/web exec cf build
 pnpm --filter @fitbit-vital-monitor/worker exec cf build
+pnpm --filter @fitbit-vital-monitor/web exec cf deploy --prebuilt --dry-run
 pnpm --filter @fitbit-vital-monitor/worker exec cf deploy --prebuilt --dry-run
-# Operator-approved production deployment only:
+# Operator-approved production deployment only, after migrations; web must come first:
+pnpm --filter @fitbit-vital-monitor/web exec cf deploy --prebuilt
 pnpm --filter @fitbit-vital-monitor/worker exec cf deploy --prebuilt
 ```
 
 Cron fires at the next quarter-hour/hour. Verify `collector_status` source states and last-success times, newest measurement timestamps and counts across two ticks, and archive object keys. Record the first successful Google collection timestamp as the definition cutover. Do not put measurements or credentials in logs/issues. After cutover verification, the operator deletes the four obsolete Fitbit Worker secrets with `cf workers secrets delete`; no subscriptions need registration. Legacy notification URLs now return 404 without upstream calls.
+
+### Domain cutover (operator only)
+
+The collector retains the existing `fitbit-vital-monitor` script, Google secrets, crons and TokenStore. The new `fitbit-vital-monitor-web` script serves all HTTP interfaces and GUI assets. Its environment has no Google secrets or TokenStore. Before the domain move, the collector forwards HTTP requests over its `WEB` service binding, so existing URLs remain unchanged. Do not copy secrets or recreate resources.
+
+After both deployments are verified, the operator moves **both** `vital.oldbigbuddha.dev` and `vital.oldbigbuddha.net` custom domains from the collector to `fitbit-vital-monitor-web` in Cloudflare's Worker domain settings. Domains are intentionally not declared in either config; deploying this code does not perform the move. Check `/`, a compiled `/assets/*.js` URL, `/healthz`, `/api/vitals/latest` and `/metrics` on each domain before and after the move. Check the existing collector workers.dev hostname as well: it continues forwarding to web. Confirm collector cron last-success metadata still advances, without manually triggering production writes.
+
+To roll back domain routing, reattach each custom domain to `fitbit-vital-monitor`. Keep the `WEB` binding and web deployment available: rollback still uses the pass-through. If web itself is faulty, roll back the web deployment separately. A web-only build/deploy updates a separate script and does **not** change the collector's `WORKER_VERSION` or release permanent-error gates; for interface-only changes, deploy just web.
 
 ## Usage
 
@@ -111,13 +123,17 @@ If consent is revoked, refresh credentials expire, or scopes were withheld, reru
 ```sh
 cp apps/worker/.dev.vars.example apps/worker/.dev.vars
 # Fill the three GOOGLE_HEALTH_* values privately; never commit this file.
-pnpm --filter @fitbit-vital-monitor/worker d1:migrate:local
-pnpm dev:worker
-# In another terminal:
+# Run from the repository root; use one absolute persistence path for both Workers.
+pnpm --filter @fitbit-vital-monitor/worker exec cf d1 migrations apply da06585e-d2c6-42ee-b2cc-4e2f125be900 --dir ../../migrations --local --persist-to "$PWD/.cloudflare/local-state"
+pnpm build:gui
+pnpm --filter @fitbit-vital-monitor/web exec cf dev --persist-to "$PWD/.cloudflare/local-state"
+# In another terminal at the repository root, start the collector for local scheduled events:
+pnpm --filter @fitbit-vital-monitor/worker exec cf dev --persist-to "$PWD/.cloudflare/local-state"
+# In a third terminal, optional GUI hot reload:
 pnpm dev:gui
 ```
 
-Use `cf dev` Local Explorer (`/cdn-cgi/local/explorer`) to exercise scheduled events. Local migrations require `--local` and use `.cloudflare/state`; remote migration is the CLI default. No webhook replay tooling is needed.
+Use `cf dev` Local Explorer (`/cdn-cgi/local/explorer`) to exercise scheduled events. Local migrations require `--local`; remote migration is the CLI default. Both dev servers must use the same absolute `--persist-to` directory to share D1; defaults are separate `.cloudflare/state` directories beside each config. No webhook replay tooling is needed.
 
 ```sh
 pnpm lint
@@ -126,11 +142,11 @@ pnpm test
 pnpm build:gui
 ```
 
-Tests use synthetic Google Health fixtures, fake D1/R2 unit tests and Workers-runtime smoke tests. Use Node 24 consistently with native better-sqlite3 dependencies.
+Build GUI assets before `pnpm test`. Tests use synthetic Google Health fixtures, fake D1/R2 unit tests and Workers-runtime tests for both scripts. The runtime suite builds web, loads its real bundle as a service-binding target and tests routes, GUI HTML and compiled assets through the collector and directly. Use Node 24 consistently with native better-sqlite3 dependencies.
 
 ### CI/CD
 
-[CI](.github/workflows/ci-cd.yml) uses Node 24 LTS, installs pinned dependencies, lints, type-checks, builds GUI, runs unit/runtime tests, builds with `cf build`, and validates `cf deploy --prebuilt --dry-run` without credentials. On main, a separate job applies D1 migrations and deploys the exact build artifact. Only migration/deploy steps receive `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; telemetry is disabled. Existing `d1_migrations` history is retained.
+[CI](.github/workflows/ci-cd.yml) uses Node 24 LTS, installs pinned dependencies, lints, type-checks, builds GUI, runs unit/runtime tests, builds both Workers with `cf build`, and validates both with `cf deploy --prebuilt --dry-run` without credentials. On main, a separate job applies D1 migrations, deploys the exact web build artifact first, then the collector artifact. Only migration/deploy steps receive `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; telemetry is disabled. Existing `d1_migrations` history is retained.
 
 The API token needs Workers Scripts Edit, D1 Edit and R2 Storage Edit on the same account. Google Health secrets live in Worker Secrets, not CI. `wrangler` stays installed as cf's internal bundler; operations use **cf only**.
 

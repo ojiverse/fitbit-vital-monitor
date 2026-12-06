@@ -12,9 +12,10 @@
   "scripts": {
     "bootstrap": "pnpm --filter @fitbit-vital-monitor/scripts bootstrap",
     "build:gui": "pnpm --filter @fitbit-vital-monitor/gui build",
+    "dev:web": "pnpm --filter @fitbit-vital-monitor/web dev",
     "dev:worker": "pnpm --filter @fitbit-vital-monitor/worker dev",
     "dev:gui": "pnpm --filter @fitbit-vital-monitor/gui dev",
-    "deploy:worker": "pnpm build:gui && pnpm --filter @fitbit-vital-monitor/worker run deploy",
+    "deploy:worker": "pnpm build:gui && pnpm --filter @fitbit-vital-monitor/web run deploy && pnpm --filter @fitbit-vital-monitor/worker run deploy",
     "lint": "biome check .",
     "format": "biome format --write .",
     "typecheck": "pnpm -r typecheck",

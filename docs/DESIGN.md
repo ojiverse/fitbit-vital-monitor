@@ -2,7 +2,7 @@
 
 ## Purpose and access model
 
-One deployment serves one Google Health account. The Worker collects Fitbit-device vitals through Google Health API v4 and serves a public, read-only dashboard, JSON API and Prometheus exporter. This is not a multi-tenant service. Do not deploy it publicly unless publishing these measurements is acceptable.
+One deployment serves one Google Health account. The collector Worker (`fitbit-vital-monitor`) collects Fitbit-device vitals through Google Health API v4; the web Worker (`fitbit-vital-monitor-web`) serves a public, read-only dashboard, JSON API and Prometheus exporter. This is not a multi-tenant service. Do not deploy it publicly unless publishing these measurements is acceptable.
 
 HTTP reads never collect upstream data. OAuth runs locally through `scripts/bootstrap.ts`; no public login, token, mutation or webhook endpoint exists. CORS is `*` on `/api/*` and `/metrics`.
 
@@ -36,7 +36,7 @@ D1 `oauth_state` contains only expiry, scopes, fingerprint and update time, neve
 - Network errors, 429 and 5xx record `transient_error`. Retry-After takes precedence; otherwise back-off doubles from 15 minutes up to four hours. Only a later tick retries.
 - A data 401 invalidates the cached access token once and ends upstream work for that run. Refresh occurs on the next tick, without replaying the failed call.
 - Missing credentials, invalid_grant, invalid_client, missing scope and ACCOUNT_NOT_LINKED require updated consent/credentials. An OAuth gate blocks all sources.
-- Other permanent 4xx (including 404/410) gate only that source until credentials or worker version change.
+- Other permanent 4xx (including 404/410) gate only that source until credentials or collector worker version change. A web-only deployment does not alter the collector's version or release these gates.
 - Skipped gated steps are not failures. A run throws when every attempted source failed; a fully gated run completes without network calls.
 
 Response bodies, token values and measurement values are not logged by the collector. Errors expose only source, status and allowlisted reason. D1 write failures are transient; idempotent writes allow subsequent ticks to recover.
@@ -52,4 +52,8 @@ Response bodies, token values and measurement values are not logged by the colle
 
 ## Serving
 
-`/healthz`, `/api/vitals/latest`, `/api/vitals/daily`, `/api/vitals/intraday`, `/metrics` and GUI assets remain read-only. Metrics keep the `fitbit_` prefix for consumer compatibility. Collector-state display and rate-limit gauge removal are a separate serving-layer change. Measurement definition differences at cutover are documented in [metrics](metrics.md).
+The web Worker owns `/healthz`, `/api/vitals/latest`, `/api/vitals/daily`, `/api/vitals/intraday`, `/metrics`, CORS and GUI assets. REST and Prometheus are adapters over `packages/read-model`, with metric semantics in `packages/contract`. Web source code cannot import collector code; import-boundary and SELECT-only tests enforce the boundary. Its environment has only D1 and `USER_TIMEZONE`, without Google secrets, TokenStore, crons or archive writes. Metrics retain the `fitbit_` prefix and existing response snapshots.
+
+The collector's HTTP handler forwards the complete Request over its `WEB` service binding. This preserves the existing URLs, including static assets, while custom domains are still attached to the collector. Deploy web before the collector. Moving both custom domains to web is a later operator step; rollback moves them back. Separate Worker identities let an interface-only deployment leave collection and permanent-error gates untouched. See the [runbook](../README.md#domain-cutover-operator-only).
+
+Measurement definition differences at the Google Health cutover are documented in [metrics](metrics.md).

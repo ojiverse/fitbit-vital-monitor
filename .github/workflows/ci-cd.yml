@@ -49,18 +49,24 @@ jobs:
       - name: Test (unit + @cloudflare/vitest-plugin)
         run: pnpm test
 
-      - name: Build Worker
-        run: pnpm --filter @fitbit-vital-monitor/worker exec cf build
+      - name: Build both Workers
+        run: |
+          pnpm --filter @fitbit-vital-monitor/web exec cf build
+          pnpm --filter @fitbit-vital-monitor/worker exec cf build
 
-      - name: Validate deployment without credentials
-        run: pnpm --filter @fitbit-vital-monitor/worker exec cf deploy --prebuilt --dry-run
+      - name: Validate both deployments without credentials
+        run: |
+          pnpm --filter @fitbit-vital-monitor/web exec cf deploy --prebuilt --dry-run
+          pnpm --filter @fitbit-vital-monitor/worker exec cf deploy --prebuilt --dry-run
 
       - name: Upload prebuilt Worker and assets
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: cloudflare-output
-          path: apps/worker/.cloudflare/output
+          path: |
+            apps/web/.cloudflare/output
+            apps/worker/.cloudflare/output
           include-hidden-files: true
           retention-days: 7
 
@@ -95,7 +101,7 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: cloudflare-output
-          path: apps/worker/.cloudflare/output
+          path: apps
 
       - name: Apply D1 migrations
         run: pnpm --filter @fitbit-vital-monitor/worker exec cf d1 migrations apply da06585e-d2c6-42ee-b2cc-4e2f125be900 --dir ../../migrations
@@ -103,7 +109,14 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
-      - name: Deploy prebuilt Worker
+      # The service-binding target must exist before the collector starts forwarding.
+      - name: Deploy prebuilt web Worker
+        run: pnpm --filter @fitbit-vital-monitor/web exec cf deploy --prebuilt
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Deploy prebuilt collector Worker
         run: pnpm --filter @fitbit-vital-monitor/worker exec cf deploy --prebuilt
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

@@ -20,18 +20,6 @@ function dependencies(file: string): string[] {
   const result: string[] = [];
   for (const node of ast.statements) {
     if (!ts.isImportDeclaration(node) && !ts.isExportDeclaration(node)) continue;
-    if (ts.isImportDeclaration(node)) {
-      const clause = node.importClause;
-      if (clause?.isTypeOnly) continue;
-      if (
-        clause &&
-        !clause.name &&
-        clause.namedBindings &&
-        ts.isNamedImports(clause.namedBindings) &&
-        clause.namedBindings.elements.every((e) => e.isTypeOnly)
-      )
-        continue;
-    } else if (node.isTypeOnly) continue;
     const specifier = node.moduleSpecifier;
     if (!specifier || !ts.isStringLiteral(specifier)) continue;
     const name = specifier.text;
@@ -47,6 +35,7 @@ function assertBoundary(file: string, seen = new Set<string>()) {
   expect(relative(root, file)).not.toMatch(
     /(?:^|\/)(?:google-health|collector|ingest|cron|token-store)(?:\/|\.ts$)/,
   );
+  expect(relative(root, file)).not.toMatch(/^apps\/worker\//);
   for (const dependency of dependencies(file)) assertBoundary(dependency, seen);
 }
 
@@ -65,15 +54,12 @@ describe("read-side architecture", () => {
     }
   });
   it("interfaces and the read model cannot transitively import collection or Google code", () => {
-    for (const dir of [
-      "apps/worker/src/api",
-      "apps/worker/src/metrics",
-      "packages/read-model/src",
-    ]) {
+    for (const dir of ["apps/web/src", "packages/read-model/src"]) {
       for (const file of files(join(root, dir))) assertBoundary(file);
     }
   });
   it("rejects a planted forbidden dependency", () => {
     expect(() => assertBoundary(join(root, "apps/worker/src/google-health/client.ts"))).toThrow();
+    expect(() => assertBoundary(join(root, "apps/worker/src/db/vitals.ts"))).toThrow();
   });
 });

@@ -1,0 +1,29 @@
+{
+  "name": "@fitbit-vital-monitor/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "scripts": {
+    "dev": "cf dev",
+    "build": "cf build",
+    "deploy": "cf deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run -c vitest.config.ts"
+  },
+  "dependencies": {
+    "@fitbit-vital-monitor/contract": "workspace:*",
+    "@fitbit-vital-monitor/read-model": "workspace:*",
+    "hono": "4.6.14",
+    "zod": "4.2.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "4.20241230.0",
+    "@types/better-sqlite3": "7.6.12",
+    "better-sqlite3": "12.6.2",
+    "cf": "1.0.0-rc.7",
+    "typescript": "5.7.2",
+    "vitest": "4.1.0",
+    "wrangler": "4.171.0"
+  }
+}
