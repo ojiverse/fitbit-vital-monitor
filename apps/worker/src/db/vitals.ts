@@ -1,27 +1,16 @@
-import type { MetricType } from "../types";
+import type { MetricType } from "@fitbit-vital-monitor/contract";
+
+export type { LatestSample, DailyPoint, IntradayPoint } from "@fitbit-vital-monitor/contract";
+export {
+  selectAllLatest,
+  selectLatestDaily,
+  selectDailyRange,
+  selectIntradayByDate,
+} from "@fitbit-vital-monitor/read-model";
 
 export type IntradaySample = {
   readonly timestamp: string;
   readonly metricType: MetricType;
-  readonly value: number;
-};
-
-export type LatestSample = {
-  readonly metricType: string;
-  readonly timestamp: string;
-  readonly value: number;
-  readonly meta?: string | null;
-};
-
-export type DailyPoint = {
-  readonly date: string;
-  readonly metricType: string;
-  readonly value: number;
-  readonly meta: string | null;
-};
-
-export type IntradayPoint = {
-  readonly timestamp: string;
   readonly value: number;
 };
 
@@ -30,9 +19,7 @@ export async function insertIntradaySamples(
   samples: ReadonlyArray<IntradaySample>,
 ): Promise<void> {
   if (samples.length === 0) return;
-  // `INSERT OR IGNORE` because the high-frequency cron refetches the whole
-  // day's intraday window every tick; the UNIQUE(metric_type, timestamp)
-  // index added in migration 0002 makes re-inserts a no-op.
+  // The unique metric/timestamp index makes repeated collection idempotent.
   const stmt = db.prepare(
     "INSERT OR IGNORE INTO vitals (timestamp, metric_type, value) VALUES (?, ?, ?)",
   );
@@ -48,91 +35,13 @@ export async function upsertDaily(
 ): Promise<void> {
   const metaJson = meta === undefined ? null : JSON.stringify(meta);
   await db
-    .prepare(
-      `INSERT INTO vitals_daily (date, metric_type, value, meta)
+    .prepare(`INSERT INTO vitals_daily (date, metric_type, value, meta)
        VALUES (?, ?, ?, ?)
        ON CONFLICT(date, metric_type) DO UPDATE SET
          value = excluded.value,
-         meta = excluded.meta`,
-    )
+         meta = excluded.meta`)
     .bind(date, metricType, value, metaJson)
     .run();
-}
-
-export async function selectAllLatest(db: D1Database): Promise<ReadonlyArray<LatestSample>> {
-  const rows = await db
-    .prepare(
-      `SELECT metric_type, timestamp, value FROM (
-         SELECT metric_type, timestamp, value,
-                ROW_NUMBER() OVER (PARTITION BY metric_type ORDER BY timestamp DESC) AS rn
-         FROM vitals
-       ) WHERE rn = 1`,
-    )
-    .all<{ metric_type: string; timestamp: string; value: number }>();
-  return rows.results.map((r) => ({
-    metricType: r.metric_type,
-    timestamp: r.timestamp,
-    value: r.value,
-  }));
-}
-
-export async function selectLatestDaily(db: D1Database): Promise<ReadonlyArray<LatestSample>> {
-  const rows = await db
-    .prepare(
-      `SELECT metric_type, date AS timestamp, value, meta FROM (
-         SELECT metric_type, date, value, meta,
-                ROW_NUMBER() OVER (PARTITION BY metric_type ORDER BY date DESC) AS rn
-         FROM vitals_daily
-       ) WHERE rn = 1`,
-    )
-    .all<{ metric_type: string; timestamp: string; value: number; meta: string | null }>();
-  return rows.results.map((r) => ({
-    metricType: r.metric_type,
-    timestamp: r.timestamp,
-    value: r.value,
-    meta: r.meta,
-  }));
-}
-
-export async function selectDailyRange(
-  db: D1Database,
-  metricType: string,
-  from: string,
-  to: string,
-): Promise<ReadonlyArray<DailyPoint>> {
-  const rows = await db
-    .prepare(
-      `SELECT date, metric_type, value, meta
-       FROM vitals_daily
-       WHERE metric_type = ? AND date BETWEEN ? AND ?
-       ORDER BY date ASC`,
-    )
-    .bind(metricType, from, to)
-    .all<{ date: string; metric_type: string; value: number; meta: string | null }>();
-  return rows.results.map((r) => ({
-    date: r.date,
-    metricType: r.metric_type,
-    value: r.value,
-    meta: r.meta,
-  }));
-}
-
-export async function selectIntradayByDate(
-  db: D1Database,
-  metricType: string,
-  dateFrom: string,
-  dateTo: string,
-): Promise<ReadonlyArray<IntradayPoint>> {
-  const rows = await db
-    .prepare(
-      `SELECT timestamp, value
-       FROM vitals
-       WHERE metric_type = ? AND timestamp >= ? AND timestamp < ?
-       ORDER BY timestamp ASC`,
-    )
-    .bind(metricType, dateFrom, dateTo)
-    .all<{ timestamp: string; value: number }>();
-  return rows.results.map((r) => ({ timestamp: r.timestamp, value: r.value }));
 }
 
 export async function countDaily(db: D1Database): Promise<number> {

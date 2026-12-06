@@ -3,7 +3,7 @@
   "compilerOptions": {
     "types": ["@cloudflare/workers-types"],
     "lib": ["ES2023"],
-    "rootDir": ".."
+    "rootDir": "../.."
   },
   "include": ["src/**/*.ts", "test/**/*.ts"],
   "exclude": ["test-workers/**/*"]

@@ -1,0 +1,10 @@
+{
+  "name": "@fitbit-vital-monitor/read-model",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": { "typecheck": "tsc --noEmit" },
+  "dependencies": { "@fitbit-vital-monitor/contract": "workspace:*" },
+  "devDependencies": { "@cloudflare/workers-types": "4.20241230.0" }
+}

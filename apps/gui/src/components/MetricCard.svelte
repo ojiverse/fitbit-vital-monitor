@@ -8,7 +8,7 @@
     formatNumber,
   } from "../lib/format";
 
-  import type { CollectionInfo } from "../../../shared/collection";
+  import type { CollectionInfo } from "@fitbit-vital-monitor/contract";
 
   type Props = {
     metric: string;

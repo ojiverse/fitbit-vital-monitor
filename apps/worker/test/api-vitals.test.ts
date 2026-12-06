@@ -1,6 +1,6 @@
+import { METRIC_SOURCES } from "@fitbit-vital-monitor/contract";
 import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
-import { METRIC_SOURCES } from "../../shared/collection";
 import { vitalsApp } from "../src/api/vitals";
 import { recordFailure, recordSuccess } from "../src/db/collector-status";
 import { upsertDevice } from "../src/db/devices";

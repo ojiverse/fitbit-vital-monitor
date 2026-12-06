@@ -1,6 +1,4 @@
-import type { CollectorStatus } from "../db/collector-status";
-import type { DeviceRow } from "../db/devices";
-import type { LatestSample } from "../db/vitals";
+import type { CollectorStatus, DeviceRow, LatestSample } from "@fitbit-vital-monitor/contract";
 
 type Labels = Readonly<Record<string, string>>;
 type MetricDef = {

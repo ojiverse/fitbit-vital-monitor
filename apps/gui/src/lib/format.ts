@@ -1,4 +1,8 @@
-import { type CollectionInfo, sourceCadenceSeconds } from "../../../shared/collection";
+export {
+  type FreshnessLevel,
+  classifySampleFreshness as classifyFreshness,
+  classifyCollectionFreshness,
+} from "@fitbit-vital-monitor/contract";
 
 export function formatNumber(v: number, digits = 1): string {
   if (!Number.isFinite(v)) return "—";
@@ -41,69 +45,6 @@ export function formatAbsoluteTime(iso: string): string {
   const hh = d.getHours().toString().padStart(2, "0");
   const mm = d.getMinutes().toString().padStart(2, "0");
   return `${y}/${m}/${day} ${hh}:${mm}`;
-}
-
-export type FreshnessLevel = "live" | "fresh" | "stale" | "unknown";
-
-// Classify how fresh a datapoint is, tuned per source:
-// - intraday: updated every ~15min → "live" ≤30m / "fresh" ≤2h / "stale" >2h by clock time.
-// - daily:    date-granular; today = live, yesterday = fresh, older = stale.
-export function classifyFreshness(
-  iso: string,
-  source: "intraday" | "daily",
-  now: Date = new Date(),
-): { level: FreshnessLevel; ageSeconds: number } {
-  if (source === "intraday") {
-    const ts = Date.parse(iso);
-    if (!Number.isFinite(ts)) return { level: "unknown", ageSeconds: Number.POSITIVE_INFINITY };
-    const diff = Math.max(0, Math.round((now.getTime() - ts) / 1000));
-    if (diff <= 1800) return { level: "live", ageSeconds: diff };
-    if (diff <= 7200) return { level: "fresh", ageSeconds: diff };
-    return { level: "stale", ageSeconds: diff };
-  }
-  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!m) return { level: "unknown", ageSeconds: Number.POSITIVE_INFINITY };
-  const target = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const diffDays = Math.round((today.getTime() - target.getTime()) / 86400000);
-  const ageSeconds = Math.max(0, diffDays) * 86400;
-  if (diffDays <= 0) return { level: "live", ageSeconds };
-  if (diffDays === 1) return { level: "fresh", ageSeconds };
-  return { level: "stale", ageSeconds };
-}
-
-export function classifyCollectionFreshness(
-  iso: string,
-  sampleSource: "intraday" | "daily",
-  metric: string,
-  collection: CollectionInfo | undefined,
-  now: Date = new Date(),
-): { level: FreshnessLevel | "delayed" | "unavailable"; reason?: string } {
-  const sample = classifyFreshness(iso, sampleSource, now);
-  // An older API has no collector status. Keep its sample-only classification.
-  if (!collection) return sample;
-  const oauth = collection.sources.find((s) => s.source === "oauth");
-  const source = collection.metricSources[metric];
-  const status = collection.sources.find((s) => s.source === source);
-  const failing = oauth && oauth.state !== "ok" ? oauth : status;
-  if (failing && failing.state !== "ok") {
-    return {
-      level: "unavailable",
-      reason: failing.state === "auth_required" ? "auth required" : "upstream error",
-    };
-  }
-  const success = status?.lastSuccessAt ? Date.parse(status.lastSuccessAt) : Number.NaN;
-  if (
-    !status ||
-    !Number.isFinite(success) ||
-    now.getTime() - success > 2 * sourceCadenceSeconds(source ?? "") * 1000
-  ) {
-    return { level: "unavailable", reason: "collector inactive" };
-  }
-  if (sample.level === "stale") {
-    return { level: "delayed", reason: "upstream has no newer data" };
-  }
-  return sample;
 }
 
 export function formatDuration(seconds: number): string {

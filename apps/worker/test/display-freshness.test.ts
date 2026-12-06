@@ -1,7 +1,7 @@
+import type { CollectionInfo, CollectionSource } from "@fitbit-vital-monitor/contract";
 import { describe, expect, it } from "vitest";
 import { classifyCollectionFreshness } from "../../gui/src/lib/format";
 import { METRIC_SOURCES } from "../../gui/src/lib/metric-catalog";
-import type { CollectionInfo, CollectionSource } from "../../shared/collection";
 import type { MetricType } from "../src/types";
 
 const now = new Date("2026-12-04T12:00:00Z");

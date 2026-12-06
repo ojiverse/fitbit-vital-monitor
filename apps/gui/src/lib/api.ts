@@ -1,4 +1,4 @@
-import type { CollectionInfo } from "../../../shared/collection";
+import type { CollectionInfo } from "@fitbit-vital-monitor/contract";
 
 export type LatestSample = {
   readonly metricType: string;
