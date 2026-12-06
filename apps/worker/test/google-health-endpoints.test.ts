@@ -157,6 +157,89 @@ describe("Google Health endpoints (synthetic v4 fixtures)", () => {
     mock(point("sleep", { ...sleep, metadata: { processed: false, mainSleep: true } }));
     expect(await api.getSleep("t", "2026-12-04")).toBeNull();
   });
+  it.each([
+    { endTime: "2026-12-03T22:00:00Z", endUtcOffset: "32400s" },
+    { endTime: "2026-12-05T02:00:00Z", endUtcOffset: "-18000s" },
+    { endTime: "2026-12-04T08:00:00Z", endUtcOffset: "0s" },
+  ])("uses the wake-up offset when v4 omits civilEndTime ($endUtcOffset)", async (end) => {
+    const startTime = new Date(Date.parse(end.endTime) - 28800000).toISOString();
+    const sleep = {
+      interval: { startTime, startUtcOffset: end.endUtcOffset, ...end },
+      type: "STAGES",
+      metadata: { stagesStatus: "SUCCEEDED", processed: true, mainSleep: true },
+      summary: { minutesInSleepPeriod: "480", minutesAsleep: "450" },
+      stages: [
+        {
+          startTime,
+          endTime: new Date(Date.parse(startTime) + 60000).toISOString(),
+          startUtcOffset: end.endUtcOffset,
+          endUtcOffset: end.endUtcOffset,
+          type: "DEEP",
+        },
+      ],
+    };
+    const fetch = mock({
+      dataPoints: [{ name: "users/me/dataTypes/sleep/dataPoints/test", sleep }],
+    });
+    expect(await api.getSleep("t", "2026-12-04")).toEqual({
+      date: "2026-12-04",
+      durationSeconds: 28800,
+      efficiency: 93.75,
+      startIso: startTime,
+      endIso: end.endTime,
+      stages: { deep: 60, light: 0, rem: 0, wake: 0 },
+      segments: [{ startIso: startTime, seconds: 60, level: "deep" }],
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(new URL(fetch.mock.calls[0]?.[0] ?? "").searchParams.get("filter")).toBe(
+      'sleep.interval.civil_end_time >= "2026-12-04" AND sleep.interval.civil_end_time < "2026-12-05"',
+    );
+    expect(await api.getSleep("t", "2026-12-03")).toBeNull();
+  });
+  it("accepts optional sleep fields without ingesting unprocessed or non-main sessions", async () => {
+    const interval = {
+      startTime: "2026-12-03T14:00:00Z",
+      endTime: "2026-12-03T22:00:00Z",
+      startUtcOffset: "32400s",
+      endUtcOffset: "32400s",
+    };
+    const main = {
+      interval,
+      metadata: { processed: true, mainSleep: true },
+      summary: { minutesInSleepPeriod: "480", minutesAsleep: "450" },
+    };
+    mock({ dataPoints: [{ sleep: { interval } }, { sleep: main }] });
+    expect(await api.getSleep("t", "2026-12-04")).toMatchObject({
+      durationSeconds: 28800,
+      segments: [],
+      stages: { deep: 0, light: 0, rem: 0, wake: 0 },
+    });
+    for (const metadata of [undefined, {}, { processed: true }, { mainSleep: true }]) {
+      mock(point("sleep", { ...main, metadata }));
+      expect(await api.getSleep("t", "2026-12-04")).toBeNull();
+    }
+    mock(point("sleep", { interval, metadata: main.metadata }));
+    expect(await api.getSleep("t", "2026-12-04")).toBeNull();
+  });
+  it("rejects sleep without a civil end date or a valid wake-up offset", async () => {
+    for (const endUtcOffset of [undefined, "32400", "unknown"]) {
+      const fetch = mock(
+        point("sleep", {
+          interval: {
+            startTime: "2026-12-03T14:00:00Z",
+            endTime: "2026-12-03T22:00:00Z",
+            endUtcOffset,
+          },
+          metadata: { processed: true, mainSleep: true },
+          summary: { minutesInSleepPeriod: "480", minutesAsleep: "450" },
+        }),
+      );
+      await expect(api.getSleep("t", "2026-12-04")).rejects.toMatchObject({
+        reason: "INVALID_RESPONSE",
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
+    }
+  });
   it("maps paired devices and empty collections", async () => {
     mock({
       pairedDevices: [

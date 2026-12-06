@@ -275,9 +275,17 @@ export async function getSleep(token: string, date: string) {
   );
   const main = sessions.find(
     (session) =>
-      session.metadata.processed &&
+      session.metadata?.processed &&
       session.metadata.mainSleep &&
-      dateKey(session.interval.civilEndTime.date) === date,
+      // Some v4 responses omit output-only civilEndTime. Use the session's own
+      // end offset, not the server timezone or UTC date, to retain the wake-up key.
+      (session.interval.civilEndTime
+        ? dateKey(session.interval.civilEndTime.date)
+        : new Date(
+            Date.parse(session.interval.endTime) + (session.interval.endUtcOffset ?? 0) * 1000,
+          )
+            .toISOString()
+            .slice(0, 10)) === date,
   );
   if (!main?.summary || main.summary.minutesInSleepPeriod <= 0) return null;
   const segments = main.stages.flatMap((stage) => {
