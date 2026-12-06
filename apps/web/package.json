@@ -14,8 +14,9 @@
   "dependencies": {
     "@fitbit-vital-monitor/contract": "workspace:*",
     "@fitbit-vital-monitor/read-model": "workspace:*",
+    "@modelcontextprotocol/server": "2.4.0",
     "hono": "4.6.14",
-    "zod": "4.2.0"
+    "zod": "4.3.6"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "4.20241230.0",
