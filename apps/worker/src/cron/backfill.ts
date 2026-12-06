@@ -1,3 +1,4 @@
+import { METRIC_SOURCES } from "@fitbit-vital-monitor/contract";
 import type { CollectionStep } from "../collector/run-collection";
 import { fetchActivity, fetchHeartIntraday } from "../ingest/fetchers";
 import type { Env } from "../types";
@@ -6,11 +7,11 @@ import { dailySteps } from "./hourly";
 
 export const GAP_START = "2026-11-02";
 export const ACTIVITY_SOURCES = [
-  "steps",
-  "distance",
-  "floors",
-  "total-calories",
-  "active-zone-minutes",
+  METRIC_SOURCES.steps,
+  METRIC_SOURCES.distance,
+  METRIC_SOURCES.floors,
+  METRIC_SOURCES.calories,
+  METRIC_SOURCES.azm_total,
 ] as const;
 
 export async function oldestMissingDate(env: Env, now = new Date()): Promise<string | null> {
@@ -32,7 +33,10 @@ export function backfillSteps(env: Env, date: string): CollectionStep[] {
     throw new Error("Backfill date outside gap window");
   }
   return [
-    { source: "heart-rate", run: (token) => fetchHeartIntraday(env, token, date, true) },
+    {
+      source: METRIC_SOURCES.heart_rate,
+      run: (token) => fetchHeartIntraday(env, token, date, true),
+    },
     ...ACTIVITY_SOURCES.map((source) => ({
       source,
       run: (token: string) => fetchActivity(env, token, date, source),

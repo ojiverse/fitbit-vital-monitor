@@ -1,19 +1,8 @@
 import { UpstreamError } from "../google-health/errors";
 
-export type CollectorState = "ok" | "transient_error" | "auth_required" | "permanent_error";
-export type CollectorStatus = {
-  source: string;
-  state: CollectorState;
-  last_attempt_at: string;
-  last_success_at: string | null;
-  error_status: number | null;
-  error_reason: string | null;
-  error_since: string | null;
-  next_attempt_after: string | null;
-  fingerprint: string | null;
-  worker_version: string | null;
-  consecutive_failures: number;
-};
+import type { CollectorState, CollectorStatus } from "@fitbit-vital-monitor/contract";
+export type { CollectorState, CollectorStatus } from "@fitbit-vital-monitor/contract";
+export { listCollectorStatus } from "@fitbit-vital-monitor/read-model";
 
 export function getCollectorStatus(
   db: D1Database,
@@ -23,10 +12,6 @@ export function getCollectorStatus(
     .prepare("SELECT * FROM collector_status WHERE source = ?")
     .bind(source)
     .first<CollectorStatus>();
-}
-export async function listCollectorStatus(db: D1Database): Promise<CollectorStatus[]> {
-  return (await db.prepare("SELECT * FROM collector_status ORDER BY source").all<CollectorStatus>())
-    .results;
 }
 export function isSourceGated(
   status: CollectorStatus | null,

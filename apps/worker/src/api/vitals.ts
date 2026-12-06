@@ -1,38 +1,14 @@
+import { createReadModel } from "@fitbit-vital-monitor/read-model";
 import { Hono } from "hono";
 import { z } from "zod";
-import { METRIC_SOURCES } from "../../../shared/collection";
-import { listCollectorStatus } from "../db/collector-status";
-import { selectDevices } from "../db/devices";
-import {
-  selectAllLatest,
-  selectDailyRange,
-  selectIntradayByDate,
-  selectLatestDaily,
-} from "../db/vitals";
 import type { HonoEnv } from "../types";
 import { addDays } from "../util/time";
 
 export const vitalsApp = new Hono<HonoEnv>();
 
 vitalsApp.get("/latest", async (c) => {
-  const [intraday, daily, devices, statuses] = await Promise.all([
-    selectAllLatest(c.env.DB),
-    selectLatestDaily(c.env.DB),
-    selectDevices(c.env.DB),
-    listCollectorStatus(c.env.DB),
-  ]);
-  const collection = {
-    sources: statuses.map((status) => ({
-      source: status.source,
-      state: status.state,
-      lastSuccessAt: status.last_success_at,
-      lastAttemptAt: status.last_attempt_at,
-      errorStatus: status.error_status,
-      errorReason: status.error_reason,
-    })),
-    metricSources: METRIC_SOURCES,
-  };
-  return c.json({ intraday, daily, devices, collection });
+  const model = createReadModel({ db: c.env.DB, timezone: c.env.USER_TIMEZONE });
+  return c.json((await model.latest()).raw);
 });
 
 const dailyQuery = z.object({
@@ -50,12 +26,8 @@ vitalsApp.get("/daily", async (c) => {
   if (!parsed.success) {
     return c.json({ error: "invalid_query", issues: parsed.error.issues }, 400);
   }
-  const rows = await selectDailyRange(
-    c.env.DB,
-    parsed.data.metric,
-    parsed.data.from,
-    parsed.data.to,
-  );
+  const model = createReadModel({ db: c.env.DB, timezone: c.env.USER_TIMEZONE });
+  const rows = await model.dailySeries(parsed.data.metric, parsed.data.from, parsed.data.to);
   return c.json({ metric: parsed.data.metric, points: rows });
 });
 
@@ -75,6 +47,7 @@ vitalsApp.get("/intraday", async (c) => {
   const { metric, date } = parsed.data;
   const from = `${date}T00:00:00.000Z`;
   const to = `${addDays(date, 1)}T00:00:00.000Z`;
-  const rows = await selectIntradayByDate(c.env.DB, metric, from, to);
+  const model = createReadModel({ db: c.env.DB, timezone: c.env.USER_TIMEZONE });
+  const rows = await model.intradaySeries(metric, from, to, { archive: false });
   return c.json({ metric, date, points: rows });
 });

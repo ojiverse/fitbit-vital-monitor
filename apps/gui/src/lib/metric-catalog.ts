@@ -1,4 +1,4 @@
-export { METRIC_SOURCES } from "../../../shared/collection";
+export { METRIC_SOURCES } from "@fitbit-vital-monitor/contract";
 
 export type MetricCategory =
   | "heart"

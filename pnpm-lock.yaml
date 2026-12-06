@@ -23,6 +23,9 @@ importers:
 
   apps/gui:
     dependencies:
+      '@fitbit-vital-monitor/contract':
+        specifier: workspace:*
+        version: link:../../packages/contract
       uplot:
         specifier: 1.6.31
         version: 1.6.31
@@ -48,6 +51,12 @@ importers:
 
   apps/worker:
     dependencies:
+      '@fitbit-vital-monitor/contract':
+        specifier: workspace:*
+        version: link:../../packages/contract
+      '@fitbit-vital-monitor/read-model':
+        specifier: workspace:*
+        version: link:../../packages/read-model
       hono:
         specifier: 4.6.14
         version: 4.6.14
@@ -79,6 +88,22 @@ importers:
       wrangler:
         specifier: 4.171.0
         version: 4.171.0(@cloudflare/workers-types@4.20241230.0)(@types/node@22.10.2)(vitest@4.1.0(@types/node@22.10.2)(vite@6.0.6(@types/node@22.10.2)(tsx@4.19.2)))
+
+  packages/contract:
+    dependencies:
+      zod:
+        specifier: 4.2.0
+        version: 4.2.0
+
+  packages/read-model:
+    dependencies:
+      '@fitbit-vital-monitor/contract':
+        specifier: workspace:*
+        version: link:../contract
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: 4.20241230.0
+        version: 4.20241230.0
 
   scripts:
     devDependencies:
@@ -1788,6 +1813,9 @@ packages:
   zod@3.24.1:
     resolution: {integrity: sha512-muH7gBL9sI1nciMZV67X5fTKKBLtwpZ5VBp1vsOQzj1MhrBZ4wlVCm3gedKZWLp0Oyel8sIGfeiz54Su+OVT+A==, tarball: https://registry.npmjs.org/zod/-/zod-3.24.1.tgz}
 
+  zod@4.2.0:
+    resolution: {integrity: sha512-Bd5fw9wlIhtqCCxotZgdTOMwGm1a0u75wARVEY9HMs1X17trvA/lMi4+MGK5EUfYkXVTbX8UDiDKW4OgzHVUZw==}
+
   zod@4.6.6:
     resolution: {integrity: sha512-4UmzQUF5fxvfcYHlbjBmejU+w+hbDnWFx4aS8kBx7nPBHcO2SqPbpAG8snbdg+Xse4pRefR98hgjFgIMCI/UhA==}
 
@@ -3216,5 +3244,7 @@ snapshots:
   zimmerframe@1.1.4: {}
 
   zod@3.24.1: {}
+
+  zod@4.2.0: {}
 
   zod@4.6.6: {}

@@ -19,6 +19,8 @@
     "secret:put": "cf workers secrets update --worker fitbit-vital-monitor --type secret_text"
   },
   "dependencies": {
+    "@fitbit-vital-monitor/contract": "workspace:*",
+    "@fitbit-vital-monitor/read-model": "workspace:*",
     "hono": "4.6.14",
     "zod": "3.24.1"
   },

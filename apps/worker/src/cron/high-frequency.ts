@@ -1,3 +1,4 @@
+import { METRIC_SOURCES } from "@fitbit-vital-monitor/contract";
 import { runCollection } from "../collector/run-collection";
 import { fetchActivity, fetchHeartIntraday } from "../ingest/fetchers";
 import type { Env } from "../types";
@@ -9,7 +10,7 @@ export async function runHighFrequency(env: Env): Promise<void> {
   const backfillDate = await oldestMissingDate(env);
   const pendingSteps = backfillDate ? backfillSteps(env, backfillDate) : [];
   const succeeded = await runCollection(env, [
-    { source: "heart-rate", run: (token) => fetchHeartIntraday(env, token, today) },
+    { source: METRIC_SOURCES.heart_rate, run: (token) => fetchHeartIntraday(env, token, today) },
     ...ACTIVITY_SOURCES.map((source) => ({
       source,
       run: (token: string) => fetchActivity(env, token, today, source),
