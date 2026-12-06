@@ -53,11 +53,24 @@ export const sleepStageSchema = z.object({
   endTime: z.string(),
 });
 export const sleepSchema = z.object({
-  interval: z.object({ startTime: z.string(), endTime: z.string(), civilEndTime: civilTimeSchema }),
-  metadata: z.object({
-    processed: z.boolean().default(false),
-    mainSleep: z.boolean().default(false),
-  }),
+  interval: z
+    .object({
+      startTime: z.string(),
+      endTime: z.string(),
+      endUtcOffset: z
+        .string()
+        .regex(/^-?\d+(?:\.\d{1,9})?s$/)
+        .transform((value) => Number(value.slice(0, -1)))
+        .optional(),
+      civilEndTime: civilTimeSchema.optional(),
+    })
+    .refine((interval) => interval.civilEndTime || interval.endUtcOffset !== undefined),
+  metadata: z
+    .object({
+      processed: z.boolean().default(false),
+      mainSleep: z.boolean().default(false),
+    })
+    .optional(),
   summary: z.object({ minutesAsleep: int64, minutesInSleepPeriod: int64 }).optional(),
   stages: z.array(sleepStageSchema).default([]),
 });
