@@ -13,6 +13,7 @@ export function createFakeEnv(overrides: Partial<Env> = {}): FakeEnv {
   const r2 = createFakeR2();
   const base = {
     DB: db,
+    WEB: { fetch: async () => new Response("Unconfigured test web binding", { status: 503 }) },
     ARCHIVE: r2,
     TOKEN_STORE: createFakeTokenStoreNamespace("ACCESS_TOKEN"),
     USER_TIMEZONE: "Asia/Tokyo",

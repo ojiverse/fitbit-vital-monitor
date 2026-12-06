@@ -1,13 +1,13 @@
 import { METRIC_SOURCES } from "@fitbit-vital-monitor/contract";
 import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
+import { recordFailure, recordSuccess } from "../../worker/src/db/collector-status";
+import { upsertDevice } from "../../worker/src/db/devices";
+import { insertIntradaySamples, upsertDaily } from "../../worker/src/db/vitals";
+import { UpstreamError } from "../../worker/src/google-health/errors";
+import { createFakeEnv } from "../../worker/test/helpers/fake-env";
 import { vitalsApp } from "../src/api/vitals";
-import { recordFailure, recordSuccess } from "../src/db/collector-status";
-import { upsertDevice } from "../src/db/devices";
-import { insertIntradaySamples, upsertDaily } from "../src/db/vitals";
-import { UpstreamError } from "../src/google-health/errors";
 import type { HonoEnv } from "../src/types";
-import { createFakeEnv } from "./helpers/fake-env";
 
 function buildApp() {
   const app = new Hono<HonoEnv>();

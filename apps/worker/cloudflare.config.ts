@@ -25,6 +25,7 @@ export default defineConfig({
     ],
     env: {
       USER_TIMEZONE: bindings.text("Asia/Tokyo"),
+      WEB: bindings.worker({ worker: "fitbit-vital-monitor-web" }),
       WORKER_VERSION: bindings.versionMetadata(),
       // OAuth secrets are optional at deploy time, so do not declare required secret bindings.
       // Env types them separately; TokenStore reports auth_required until they are configured.

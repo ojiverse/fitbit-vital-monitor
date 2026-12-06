@@ -1,8 +1,8 @@
 import { createReadModel } from "@fitbit-vital-monitor/read-model";
 import { Hono } from "hono";
-import { z } from "zod";
+// Keep REST validation issues byte-compatible; new interfaces use Zod 4.
+import { z } from "zod/v3";
 import type { HonoEnv } from "../types";
-import { addDays } from "../util/time";
 
 export const vitalsApp = new Hono<HonoEnv>();
 
@@ -46,7 +46,7 @@ vitalsApp.get("/intraday", async (c) => {
   }
   const { metric, date } = parsed.data;
   const from = `${date}T00:00:00.000Z`;
-  const to = `${addDays(date, 1)}T00:00:00.000Z`;
+  const to = `${new Date(Date.parse(from) + 86_400_000).toISOString().slice(0, 10)}T00:00:00.000Z`;
   const model = createReadModel({ db: c.env.DB, timezone: c.env.USER_TIMEZONE });
   const rows = await model.intradaySeries(metric, from, to, { archive: false });
   return c.json({ metric, date, points: rows });

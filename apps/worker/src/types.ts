@@ -2,6 +2,7 @@ import type { TokenStore } from "./token-store";
 
 export type Env = {
   readonly DB: D1Database;
+  readonly WEB: Fetcher;
   readonly TOKEN_STORE: DurableObjectNamespace<TokenStore>;
   readonly ARCHIVE: R2Bucket;
   readonly USER_TIMEZONE: string;
@@ -10,8 +11,6 @@ export type Env = {
   readonly GOOGLE_HEALTH_REFRESH_TOKEN?: string;
   readonly WORKER_VERSION?: { readonly id: string };
 };
-
-export type HonoEnv = { Bindings: Env };
 
 export type { MetricType } from "@fitbit-vital-monitor/contract";
 

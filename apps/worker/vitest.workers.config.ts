@@ -6,6 +6,19 @@ export default defineConfig({
     cloudflareTest(async () => ({
       config: "./cloudflare.config.ts",
       miniflare: {
+        workers: [
+          {
+            name: "fitbit-vital-monitor-web",
+            rootPath: "../web",
+            modules: true,
+            scriptPath: ".cloudflare/output/v1/workers/default/bundle/index.js",
+            compatibilityDate: "2026-12-06",
+            compatibilityFlags: ["nodejs_compat"],
+            d1Databases: { DB: "da06585e-d2c6-42ee-b2cc-4e2f125be900" },
+            bindings: { USER_TIMEZONE: "Asia/Tokyo" },
+            assets: { directory: "../gui/dist", routerConfig: { has_user_worker: true } },
+          },
+        ],
         // Keep real workerd fetch/redirect handling, but never contact Google.
         outboundService: async (request) => {
           const url = new URL(request.url);
