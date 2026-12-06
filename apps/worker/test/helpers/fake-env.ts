@@ -6,6 +6,7 @@ import { type FakeR2, createFakeR2 } from "./fake-r2";
 export type FakeEnv = Env & {
   readonly DB: FakeD1;
   readonly ARCHIVE: FakeR2;
+  readonly MCP_RATE_LIMIT: { limit(options: { key: string }): Promise<{ success: boolean }> };
 };
 
 export function createFakeEnv(overrides: Partial<Env> = {}): FakeEnv {
@@ -15,13 +16,14 @@ export function createFakeEnv(overrides: Partial<Env> = {}): FakeEnv {
     DB: db,
     WEB: { fetch: async () => new Response("Unconfigured test web binding", { status: 503 }) },
     ARCHIVE: r2,
+    MCP_RATE_LIMIT: { limit: async () => ({ success: true }) },
     TOKEN_STORE: createFakeTokenStoreNamespace("ACCESS_TOKEN"),
     USER_TIMEZONE: "Asia/Tokyo",
     GOOGLE_HEALTH_CLIENT_ID: "google-client-id",
     GOOGLE_HEALTH_CLIENT_SECRET: "google-client-secret",
     GOOGLE_HEALTH_REFRESH_TOKEN: "google-refresh-token",
   };
-  return { ...base, ...overrides } as FakeEnv;
+  return { ...base, ...overrides } as unknown as FakeEnv;
 }
 
 export function createFakeTokenStoreNamespace(

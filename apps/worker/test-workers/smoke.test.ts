@@ -17,6 +17,38 @@ describe("Worker smoke tests (real DO + D1 + R2)", () => {
     }
   });
 
+  it("runs the prebuilt MCP bundle through the collector service binding under workerd", async () => {
+    const response = await SELF.fetch("https://vital.oldbigbuddha.dev/mcp", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2026-07-28",
+        "Mcp-Method": "tools/call",
+        "Mcp-Name": "get_latest_vitals",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "get_latest_vitals",
+          arguments: {},
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+          },
+        },
+      }),
+    });
+    expect(response.status).toBe(200);
+    const body = await response.json<{
+      result: { isError?: boolean; structuredContent: { timezone: string } };
+    }>();
+    expect(body.result.isError).not.toBe(true);
+    expect(body.result.structuredContent.timezone).toBe("Asia/Tokyo");
+  });
+
   it("GET /healthz returns ok", async () => {
     const res = await SELF.fetch("http://worker/healthz");
     expect(res.status).toBe(200);

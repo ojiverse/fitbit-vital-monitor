@@ -9,9 +9,12 @@ import {
   METRIC_SOURCES,
   type Measurement,
   type MetricType,
+  type SleepSession,
   classifyFreshness,
 } from "@fitbit-vital-monitor/contract";
 import { listCollectorStatus } from "./collector-status";
+import { intradayHistory, sleepHistory } from "./history";
+export { bucketIntraday } from "./history";
 import { selectDevices } from "./devices";
 import { selectOAuthState } from "./oauth-state";
 import {
@@ -50,8 +53,9 @@ export interface VitalsReadModel {
     metric: string,
     from: string,
     to: string,
-    opts: { archive: false },
+    opts: { archive: boolean },
   ): Promise<ReadonlyArray<IntradayPoint>>;
+  sleepSessions(from: string, to: string, opts: { segments: boolean }): Promise<SleepSession[]>;
   collectionStatus(): Promise<CollectionStatus>;
   metrics(): Promise<{
     now: Date;
@@ -91,6 +95,7 @@ export function extractSleepStages(
 
 export function createReadModel(deps: {
   db: D1Database;
+  archive?: Pick<R2Bucket, "get">;
   timezone: string;
   now?: () => Date;
 }): VitalsReadModel {
@@ -165,7 +170,11 @@ export function createReadModel(deps: {
       };
     },
     dailySeries: (metric, from, to) => selectDailyRange(db, metric, from, to),
-    intradaySeries: (metric, from, to, _opts) => selectIntradayByDate(db, metric, from, to),
+    intradaySeries: (metric, from, to, opts) =>
+      opts.archive
+        ? intradayHistory(db, deps.archive, metric, from, to, true)
+        : selectIntradayByDate(db, metric, from, to),
+    sleepSessions: (from, to, opts) => sleepHistory(db, from, to, opts.segments),
     collectionStatus: () => status(clock()),
     async metrics() {
       const now = clock();
