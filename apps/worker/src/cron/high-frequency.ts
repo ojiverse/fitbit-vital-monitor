@@ -7,12 +7,20 @@ import { ACTIVITY_SOURCES, backfillSteps, oldestMissingDate } from "./backfill";
 export async function runHighFrequency(env: Env): Promise<void> {
   const today = todayInTimezone(env.USER_TIMEZONE);
   const backfillDate = await oldestMissingDate(env);
-  await runCollection(env, [
+  const pendingSteps = backfillDate ? backfillSteps(env, backfillDate) : [];
+  const succeeded = await runCollection(env, [
     { source: "heart-rate", run: (token) => fetchHeartIntraday(env, token, today) },
     ...ACTIVITY_SOURCES.map((source) => ({
       source,
       run: (token: string) => fetchActivity(env, token, today, source),
     })),
-    ...(backfillDate ? backfillSteps(env, backfillDate) : []),
+    ...pendingSteps,
   ]);
+  if (backfillDate && pendingSteps.every((step) => succeeded.has(step))) {
+    // Empty responses count as success; skipped, failed, or unvisited steps do not.
+    // Mark only after all data writes succeed so a partial run remains retryable.
+    await env.DB.prepare("INSERT OR IGNORE INTO backfill_completed_days (date) VALUES (?)")
+      .bind(backfillDate)
+      .run();
+  }
 }

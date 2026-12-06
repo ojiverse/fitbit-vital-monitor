@@ -7,7 +7,12 @@ import { type SourceContext, runSource } from "./run-source";
 export type CollectionStep = { source: string; run: (token: string) => Promise<void> };
 
 // Transport-independent source steps: a future event trigger can use the same gates.
-export async function runCollection(env: Env, steps: CollectionStep[]): Promise<void> {
+export async function runCollection(
+  env: Env,
+  steps: CollectionStep[],
+): Promise<Set<CollectionStep>> {
+  // Keep step identity: today's and backfilled steps can share a source name.
+  const succeeded = new Set<CollectionStep>();
   const context: SourceContext = {
     db: env.DB,
     fingerprint: await credentialFingerprint(
@@ -26,7 +31,7 @@ export async function runCollection(env: Env, steps: CollectionStep[]): Promise<
       new Date(),
     )
   )
-    return;
+    return succeeded;
   // TokenStore owns OAuth status writes, including refresh failures and back-off.
   let token: string;
   try {
@@ -34,7 +39,8 @@ export async function runCollection(env: Env, steps: CollectionStep[]): Promise<
   } catch (error) {
     // Read the persisted result because RPC does not preserve custom Error properties.
     const oauth = await getCollectorStatus(env.DB, "oauth");
-    if (oauth?.state === "auth_required" && oauth.error_reason === "MISSING_CREDENTIALS") return;
+    if (oauth?.state === "auth_required" && oauth.error_reason === "MISSING_CREDENTIALS")
+      return succeeded;
     throw error;
   }
   let attempted = 0;
@@ -43,9 +49,11 @@ export async function runCollection(env: Env, steps: CollectionStep[]): Promise<
     // A 401 invalidates once and ends upstream work for this run. Refresh is next tick.
     if (context.accessTokenInvalidated) break;
     const result = await runSource(context, step.source, () => step.run(token));
+    if (result.status === "ok") succeeded.add(step);
     if (result.status !== "skipped") attempted++;
     if (result.status === "failed") failed++;
   }
   if (attempted > 0 && failed === attempted)
     throw new Error("[collector] All attempted sources failed");
+  return succeeded;
 }
