@@ -11,9 +11,14 @@ export async function requestJson<T>(
 ): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(url, { ...init, redirect: "error" });
+    // Workers supports manual redirects without the fetch_redirect_error flag.
+    // Never follow redirects with OAuth credentials or bearer tokens attached.
+    response = await fetch(url, { ...init, redirect: "manual" });
   } catch {
     throw new UpstreamError("transient", null, "NETWORK_ERROR");
+  }
+  if (response.status >= 300 && response.status < 400) {
+    throw new UpstreamError("permanent", response.status, `HTTP_${response.status}`);
   }
   if (!response.ok) throw await responseError(response);
   try {

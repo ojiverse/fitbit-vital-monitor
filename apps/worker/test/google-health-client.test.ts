@@ -55,6 +55,33 @@ describe("Google Health single-request client", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch.mock.calls[0]).toBeDefined();
   });
+  it.each([300, 301, 302, 303, 304, 307, 308, 399])(
+    "treats HTTP %i as permanent without interpreting auth errors in its body",
+    async (status) => {
+      const fetch = vi.fn(
+        async (_url: string, _init: RequestInit) =>
+          new Response(status === 304 ? null : JSON.stringify(errorBody("invalid_grant")), {
+            status,
+            headers: { Location: "https://other.example/", "Retry-After": "120" },
+          }),
+      );
+      vi.stubGlobal("fetch", fetch);
+      for (const request of [
+        () => refreshAccessToken("id", "secret", "refresh"),
+        () => ghGet("token", "identity", z.unknown()),
+      ]) {
+        fetch.mockClear();
+        await expect(request()).rejects.toMatchObject({
+          kind: "permanent",
+          status,
+          reason: `HTTP_${status}`,
+          retryAfterSeconds: undefined,
+        });
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(fetch.mock.calls[0]?.[1]).toMatchObject({ redirect: "manual" });
+      }
+    },
+  );
   it("handles network failures without retaining their message", async () => {
     const fetch = vi.fn().mockRejectedValue(new Error("PRIVATE_BODY"));
     vi.stubGlobal("fetch", fetch);
