@@ -6,6 +6,44 @@ export default defineConfig({
     cloudflareTest(async () => ({
       config: "./cloudflare.config.ts",
       miniflare: {
+        // Keep real workerd fetch/redirect handling, but never contact Google.
+        outboundService: async (request) => {
+          const url = new URL(request.url);
+          if (url.origin === "https://oauth2.googleapis.com" && url.pathname === "/token") {
+            const form = new URLSearchParams(await request.text());
+            if (
+              request.method === "POST" &&
+              form.get("client_id") === "test-client-id" &&
+              form.get("client_secret") === "test-client-secret" &&
+              form.get("refresh_token") === "test-refresh" &&
+              form.get("grant_type") === "refresh_token"
+            ) {
+              return Response.json({
+                access_token: "runtime-access-token",
+                expires_in: 3600,
+                token_type: "Bearer",
+              });
+            }
+          }
+          if (
+            url.origin === "https://health.googleapis.com" &&
+            request.headers.get("Authorization") === "Bearer runtime-access-token"
+          ) {
+            if (url.pathname === "/v4/users/me/identity") {
+              return Response.json({ userId: "runtime-user" });
+            }
+            const status = Number(url.pathname.match(/^\/v4\/users\/me\/redirect\/(\d+)$/)?.[1]);
+            if (status >= 300 && status < 400) {
+              return new Response(null, {
+                status,
+                headers: { Location: "https://health.googleapis.com/v4/users/me/identity" },
+              });
+            }
+          }
+          throw new Error(
+            `Unexpected upstream request: ${request.method} ${url.origin}${url.pathname}`,
+          );
+        },
         bindings: {
           TEST_MIGRATIONS: await readD1Migrations("../../migrations"),
           GOOGLE_HEALTH_CLIENT_ID: "test-client-id",
