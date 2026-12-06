@@ -1,11 +1,11 @@
 import { createReadModel } from "@fitbit-vital-monitor/read-model";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { describe, expect, it, vi } from "vitest";
-import { recordSuccess } from "../src/db/collector-status";
-import { insertIntradaySamples, upsertDaily } from "../src/db/vitals";
+import { recordSuccess } from "../../worker/src/db/collector-status";
+import { insertIntradaySamples, upsertDaily } from "../../worker/src/db/vitals";
+import { createFakeEnv } from "../../worker/test/helpers/fake-env";
 import { civilDayWindow, createVitalsMcpServer } from "../src/mcp";
 import { envelope, outputs } from "../src/mcp/schemas";
-import { createFakeEnv } from "./helpers/fake-env";
 
 const now = new Date("2026-12-04T03:00:00Z");
 async function fixture(era: "modern" | "legacy", timezone = "Asia/Tokyo") {

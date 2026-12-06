@@ -1,6 +1,6 @@
 # MCP read-only module (S4)
 
-This change provides a server factory, **not an HTTP route**. Until S5 mounts it in the web Worker, `/mcp` is not available. The temporary location is `apps/worker/src/mcp/` so the module can be developed independently of the Worker split. S5 should move it (and its tests/dependencies) into `apps/web`, without importing collector modules.
+The server factory lives in `apps/web/src/mcp/`, with its tests and SDK dependency in the web package. S5 mounts the public `/mcp` route; see [MCP setup](mcp.md) for current transport protections and ChatGPT instructions. This document describes the module contract originally implemented in S4.
 
 ## Integration contract
 
@@ -21,12 +21,12 @@ const handler = createMcpHandler(
   }),
   { legacy: "stateless", responseMode: "json", maxRequestBodySize: 65536 },
 );
-// S5 calls handler.fetch(request) only after origin and rate-limit checks.
+// The HTTP adapter calls handler.fetch(request) after Host, Origin and rate-limit checks.
 ```
 
-The SDK is pinned to `@modelcontextprotocol/server@2.4.0`. The temporary worker package imports Zod 4 through `zod4` (`npm:zod@4.3.6`) so the collector's Zod 3 schemas remain unchanged. The web package can retain that alias or use its own Zod 4 dependency when moving the module. The read model needs only D1 SELECT and R2 `get`; MCP does not hold Google credentials or trigger collection.
+The SDK is pinned to `@modelcontextprotocol/server@2.4.0`. Web imports Zod 4.3.6 directly; the collector's Zod 3 schemas remain unchanged. The read model needs only D1 SELECT and R2 `get`; MCP does not hold Google credentials or trigger collection.
 
-The owner chose **public MCP without authentication**, consistent with the already public REST and GUI interfaces. This replaces the architecture proposal's Access/OAuth recommendation. Routing, origin checks, request-size limits and rate limiting are S5 work; the server factory does not provide those protections itself. No deployment or production data access is part of S4.
+The owner chose **public MCP without authentication**, consistent with the already public REST and GUI interfaces. This replaces the architecture proposal's Access/OAuth recommendation. Routing, origin checks, request-size limits and rate limiting belong to the S5 HTTP adapter; the server factory does not provide those protections itself. No deployment or production data access is part of S4.
 
 ## Tools and resource
 
@@ -48,7 +48,7 @@ The public tool deliberately retains the design's **one civil day per call**, st
 
 The read model independently rejects archive windows longer than 14 elapsed days **before any storage operation**. That lower-level maximum requires at most **15 GETs**, including partial UTC days. REST continues to use `archive: false` and its existing SELECT-only behavior.
 
-R2 Standard's free tier currently includes 10 million Class B operations/month. GET is Class B. At three GETs/call this allows approximately 3.33 million calls/month **only if no other Class B usage consumes the budget**. A per-call cap alone cannot guarantee zero charges on an unlimited public endpoint; S5 must rate-limit aggregate traffic and the operator must account for collector/other usage. For example, a globally enforced 60 calls/minute budget over 31 days would permit at most 8,035,200 GETs/month at the conservative bound. A per-location Cloudflare limiter is not a global billing hard cap. Infrequent Access has no free tier and must not be used for this requirement.
+R2 Standard's free tier currently includes 10 million Class B operations/month. GET is Class B. At three GETs/call this allows approximately 3.33 million calls/month **only if no other Class B usage consumes the budget**. A per-call cap alone cannot guarantee zero charges on an unlimited public endpoint; The S5 HTTP adapter rate-limits aggregate traffic per location and the operator must account for collector/other usage. For example, a globally enforced 60 calls/minute budget over 31 days would permit at most 8,035,200 GETs/month at the conservative bound. A per-location Cloudflare limiter is not a global billing hard cap. Infrequent Access has no free tier and must not be used for this requirement.
 
 ## ChatGPT compatibility check
 
@@ -58,6 +58,6 @@ OpenAI documentation checked on 2026-12-06:
 - [Build an MCP server](https://developers.openai.com/apps-sdk/build/mcp-server) accepts data-only tools without UI, recommends output schemas and useful `structuredContent`/`content`, and uses read-only/open-world annotations for model safety behavior. These five snake_case tools use object-root schemas, named properties and enum arguments; there are no UI resources, elicitation requirements, custom credentials or server-initiated requests.
 - [Building MCP servers for plugins and API integrations](https://developers.openai.com/api/docs/mcp) requires standard `search` and `fetch` shapes for **deep research/company knowledge compatibility**, not arbitrary developer-mode tool use. This server intentionally has five domain-specific tools instead. It is **not a company knowledge/deep research connector**. Adding search/fetch is a separate product decision, not something to fake by renaming vitals tools.
 
-The handler tests exercise both legacy initialization/tool calls (needed by clients using 2025 revisions) and 2026-07-28 per-request metadata. Modern requests also need matching `Mcp-Method` and, where applicable, `Mcp-Name` headers; the SDK enforces those. ChatGPT's actual negotiated revision is not assumed. No live ChatGPT connection was tested because the route is not mounted/deployed in S4. An end-to-end ChatGPT developer-mode connection remains an S5/operator check.
+The handler tests exercise both legacy initialization/tool calls (needed by clients using 2025 revisions) and 2026-07-28 per-request metadata. Modern requests also need matching `Mcp-Method` and, where applicable, `Mcp-Name` headers; the SDK enforces those. ChatGPT's actual negotiated revision is not assumed. No live ChatGPT connection was tested locally. An end-to-end ChatGPT developer-mode connection remains an operator check after deployment.
 
 Cost reference: [Cloudflare R2 pricing](https://developers.cloudflare.com/r2/pricing/) (checked 2026-12-06).

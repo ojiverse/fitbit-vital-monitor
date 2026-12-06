@@ -16,6 +16,13 @@ export default defineConfig({
             compatibilityFlags: ["nodejs_compat"],
             d1Databases: { DB: "da06585e-d2c6-42ee-b2cc-4e2f125be900" },
             bindings: { USER_TIMEZONE: "Asia/Tokyo" },
+            r2Buckets: { ARCHIVE: "fitbit-vital-monitor-archive" },
+            ratelimits: {
+              MCP_RATE_LIMIT: {
+                namespace_id: "1001",
+                simple: { limit: 60, period: 60 },
+              },
+            },
             assets: { directory: "../gui/dist", routerConfig: { has_user_worker: true } },
           },
         ],

@@ -8,8 +8,10 @@
     "dev": "cf dev",
     "build": "cf build",
     "deploy": "cf deploy",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run -c vitest.config.ts"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p test-workers/tsconfig.json",
+    "test": "pnpm test:unit && pnpm test:workers",
+    "test:unit": "vitest run -c vitest.config.ts",
+    "test:workers": "vitest run -c vitest.workers.config.ts"
   },
   "dependencies": {
     "@fitbit-vital-monitor/contract": "workspace:*",
@@ -19,6 +21,7 @@
     "zod": "4.3.6"
   },
   "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.10.3",
     "@cloudflare/workers-types": "4.20241230.0",
     "@types/better-sqlite3": "7.6.12",
     "better-sqlite3": "12.6.2",

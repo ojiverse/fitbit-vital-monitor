@@ -99,6 +99,7 @@ To roll back domain routing, reattach each custom domain to `fitbit-vital-monito
 | :-- | :-- |
 | `/` | Dashboard |
 | `/healthz` | Health check |
+| `POST /mcp` | Public read-only MCP Streamable HTTP for ChatGPT developer mode ([setup and limits](docs/mcp.md)); no authentication |
 | `/api/vitals/latest` | Latest intraday/daily values and devices |
 | `/api/vitals/daily?from=YYYY-MM-DD&to=YYYY-MM-DD&metric=steps` | Daily history |
 | `/api/vitals/intraday?date=YYYY-MM-DD&metric=heart_rate` | Intraday history |
