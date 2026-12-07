@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   countDaily,
   deleteIntradayOlderThan,
@@ -51,6 +51,68 @@ describe("db/vitals", () => {
       "2024-06-16T00:00:00.000Z",
     );
     expect(rows.map((r) => r.value)).toEqual([60, 61]);
+  });
+
+  it("replaying an unchanged intraday batch issues no writes or sequence updates", async () => {
+    const db = createFakeD1();
+    const batch = vi.spyOn(db, "batch");
+    const samples = [
+      { timestamp: "2024-06-15T00:00:00.000Z", metricType: "heart_rate" as const, value: 60 },
+      { timestamp: "2024-06-15T00:02:00.000Z", metricType: "heart_rate" as const, value: 62 },
+    ];
+    await insertIntradaySamples(db, samples);
+    const sequence = () =>
+      db._raw.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'vitals'").get();
+    expect(sequence()).toEqual({ seq: 2 });
+    batch.mockClear();
+    await insertIntradaySamples(db, samples);
+    expect(batch).not.toHaveBeenCalled();
+    expect(sequence()).toEqual({ seq: 2 });
+  });
+
+  it("inserts late gaps and mixed metrics without replacing existing or duplicate samples", async () => {
+    const db = createFakeD1();
+    const first = {
+      timestamp: "2024-06-15T00:00:00.000Z",
+      metricType: "heart_rate" as const,
+      value: 60,
+    };
+    const last = { ...first, timestamp: "2024-06-15T00:02:00.000Z", value: 62 };
+    const gap = { ...first, timestamp: "2024-06-15T00:01:00.000Z", value: 61 };
+    await insertIntradaySamples(db, [first, last]);
+    const batch = vi.spyOn(db, "batch");
+    await insertIntradaySamples(db, [
+      { ...last, value: 99 },
+      gap,
+      { ...gap, value: 99 },
+      { ...first, metricType: "steps", value: 100 },
+      first,
+    ]);
+    expect(batch).toHaveBeenCalledTimes(1);
+    expect(batch.mock.calls[0]?.[0]).toHaveLength(2);
+    const rows = await selectIntradayByDate(
+      db,
+      "heart_rate",
+      first.timestamp,
+      "2024-06-16T00:00:00.000Z",
+    );
+    expect(rows.map((r) => r.value)).toEqual([60, 61, 62]);
+    expect(db._raw.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'vitals'").get()).toEqual({
+      seq: 4,
+    });
+  });
+
+  it("does not change an identical daily value or nullable meta", async () => {
+    const db = createFakeD1();
+    await upsertDaily(db, "2024-06-15", "steps", 100);
+    await upsertDaily(db, "2024-06-15", "steps", 100);
+    expect(db._raw.prepare("SELECT changes() AS n").get()).toEqual({ n: 0 });
+    await upsertDaily(db, "2024-06-15", "steps", 100, { source: "retry" });
+    expect(db._raw.prepare("SELECT changes() AS n").get()).toEqual({ n: 1 });
+    await upsertDaily(db, "2024-06-15", "steps", 100, { source: "retry" });
+    expect(db._raw.prepare("SELECT changes() AS n").get()).toEqual({ n: 0 });
+    await upsertDaily(db, "2024-06-15", "steps", 100);
+    expect(db._raw.prepare("SELECT changes() AS n").get()).toEqual({ n: 1 });
   });
 
   it("upsertDaily inserts then overwrites the same (date, metric_type)", async () => {
