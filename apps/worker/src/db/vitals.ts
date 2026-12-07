@@ -19,11 +19,46 @@ export async function insertIntradaySamples(
   samples: ReadonlyArray<IntradaySample>,
 ): Promise<void> {
   if (samples.length === 0) return;
-  // The unique metric/timestamp index makes repeated collection idempotent.
+
+  // Keep the first value for each key, matching INSERT OR IGNORE semantics.
+  const groups = new Map<MetricType, Map<string, IntradaySample>>();
+  for (const sample of samples) {
+    let group = groups.get(sample.metricType);
+    if (!group) {
+      group = new Map();
+      groups.set(sample.metricType, group);
+    }
+    if (!group.has(sample.timestamp)) group.set(sample.timestamp, sample);
+  }
+
+  // AUTOINCREMENT can advance sqlite_sequence even for ignored inserts.
+  // Read existing keys using the unique covering index before issuing writes.
+  // A range per metric avoids a large IN list and finds late-arriving gaps.
+  const missing: IntradaySample[] = [];
+  for (const [metricType, group] of groups) {
+    const timestamps = [...group.keys()].sort();
+    const from = timestamps[0];
+    const to = timestamps.at(-1);
+    if (from === undefined || to === undefined) continue;
+    const existing = await db
+      .prepare("SELECT timestamp FROM vitals WHERE metric_type = ? AND timestamp BETWEEN ? AND ?")
+      .bind(metricType, from, to)
+      .all<{ timestamp: string }>();
+    for (const row of existing.results) group.delete(row.timestamp);
+    missing.push(...group.values());
+  }
+  if (missing.length === 0) return;
+
+  // Recheck the key atomically in case another collector inserted it after the read.
   const stmt = db.prepare(
-    "INSERT OR IGNORE INTO vitals (timestamp, metric_type, value) VALUES (?, ?, ?)",
+    `INSERT OR IGNORE INTO vitals (timestamp, metric_type, value)
+     SELECT ?, ?, ? WHERE NOT EXISTS (
+       SELECT 1 FROM vitals WHERE metric_type = ? AND timestamp = ?
+     )`,
   );
-  await db.batch(samples.map((s) => stmt.bind(s.timestamp, s.metricType, s.value)));
+  await db.batch(
+    missing.map((s) => stmt.bind(s.timestamp, s.metricType, s.value, s.metricType, s.timestamp)),
+  );
 }
 
 export async function upsertDaily(
@@ -39,7 +74,9 @@ export async function upsertDaily(
        VALUES (?, ?, ?, ?)
        ON CONFLICT(date, metric_type) DO UPDATE SET
          value = excluded.value,
-         meta = excluded.meta`)
+         meta = excluded.meta
+       WHERE vitals_daily.value IS NOT excluded.value
+          OR vitals_daily.meta IS NOT excluded.meta`)
     .bind(date, metricType, value, metaJson)
     .run();
 }
